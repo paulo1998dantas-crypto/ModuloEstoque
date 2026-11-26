@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Etapas de apontamento - Estoque{% endblock %}
+{% block content %}
+<section class="page-head">
+    <div>
+        <h1>Etapas de apontamento</h1>
+        <p>{{ account.username }} · {{ "Restrição ativa" if configured else "Matriz ainda não configurada" }}</p>
+    </div>
+    <a class="btn" href="{{ url_for('users') }}">Voltar a Usuários</a>
+</section>
+<form method="post" class="panel form-grid">
+    <fieldset>
+        <legend>Etapas liberadas no MES</legend>
+        <div class="button-row">
+        {% for code, name in stages.items() %}
+            <label class="check-inline">
+                <input type="checkbox" name="stages" value="{{ code }}" {% if code in allowed %}checked{% endif %}>
+                {{ name }} ({{ code }})
+            </label>
+        {% endfor %}
+        </div>
+    </fieldset>
+    <p>Ao salvar, o usuário poderá apontar apenas nas etapas marcadas. Salvar sem marcar nenhuma bloqueia todos os apontamentos.</p>
+    <button class="btn primary" type="submit">Salvar etapas</button>
+</form>
+{% endblock %}

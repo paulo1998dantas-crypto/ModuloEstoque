@@ -67,6 +67,10 @@
                                 </label>
                                 <button class="btn small" type="submit">Salvar usuario</button>
                             </form>
+                            {% set roles = user_roles.get(user.id, []) %}
+                            {% if can_manage_pointing and user.active and 'APONTAMENTO' in roles and 'ADMIN' not in roles %}
+                            <a class="btn small" href="{{ url_for('user_pointing_stages', user_id=user.id) }}">Etapas de apontamento</a>
+                            {% endif %}
                         </td>
                     </tr>
                     {% endfor %}

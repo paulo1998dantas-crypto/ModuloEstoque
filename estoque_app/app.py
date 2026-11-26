@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import sys
+import unicodedata
 from datetime import datetime
 from functools import wraps
 from logging.handlers import RotatingFileHandler
@@ -630,8 +631,98 @@ def users():
         "users.html",
         users=rows,
         user_roles=user_roles,
+        can_manage_pointing="ADMIN" in effective_roles(current_user(), database) and shared_rbac_enabled(),
         role_definitions=ROLE_DEFINITIONS,
     )
+
+
+POINTING_STAGES = {
+    "VIDROS": "Vidros",
+    "A/C": "Ar-condicionado",
+    "PREP": "Preparação de peças",
+    "SERRA": "Serralheria",
+    "EXPE": "Expedição",
+    "DESMONT": "Desmontagem",
+    "ELÉTRICA": "Elétrica",
+    "REVEST": "Revestimento",
+    "BCO": "Banco",
+    "ACESSÓRIO": "Acessórios",
+    "PLOTAGEM": "Plotagem",
+    "LIBERAÇÃO": "Liberação",
+}
+POINTING_CONFIGURED = "mes.pointing.matrix.configured"
+
+
+def pointing_permission(stage):
+    return "mes.pointing.stage." + "".join(
+        char for char in unicodedata.normalize("NFKD", stage.lower())
+        if not unicodedata.combining(char)
+    ).replace("/", "_")
+
+
+@app.route("/usuarios/<int:user_id>/etapas-apontamento", methods=["GET", "POST"])
+@login_required
+@permission_required("estoque.users.manage")
+def user_pointing_stages(user_id):
+    database = db()
+    if "ADMIN" not in effective_roles(current_user(), database):
+        return "Acesso restrito ao administrador.", 403
+    if not shared_rbac_enabled() or not rbac_schema_ready(database):
+        return "A configuração requer usuários compartilhados.", 409
+    account_query = database.query(User).filter_by(id=user_id, active=True)
+    if request.method == "POST":
+        account_query = account_query.with_for_update()
+    account = account_query.one_or_none()
+    roles = effective_roles(account, database) if account else set()
+    if "APONTAMENTO" not in roles or "ADMIN" in roles:
+        return "Selecione uma conta ativa com perfil Apontamento.", 404
+    permissions = set(database.execute(text("""
+        select permission_code from public.erp_user_permission_overrides
+        where user_id = :target and allowed
+    """), {"target": user_id}).scalars())
+    if request.method == "GET":
+        return render_template(
+            "user_pointing_stages.html", account=account, stages=POINTING_STAGES,
+            configured=POINTING_CONFIGURED in permissions,
+            allowed={stage for stage in POINTING_STAGES if pointing_permission(stage) in permissions},
+        )
+
+    origin = urlsplit(request.headers.get("Origin", ""))
+    if origin.scheme not in {"http", "https"} or origin.netloc != request.host:
+        return "Origem inválida.", 403
+    selected = set(request.form.getlist("stages"))
+    if not selected.issubset(POINTING_STAGES):
+        return "Etapa inválida.", 400
+    records = [
+        {"code": pointing_permission(stage), "description": description, "allowed": stage in selected,
+         "target": user_id, "actor": session["user_id"]}
+        for stage, description in POINTING_STAGES.items()
+    ]
+    records.append({
+        "code": POINTING_CONFIGURED, "description": "Matriz de apontamento configurada",
+        "allowed": True, "target": user_id, "actor": session["user_id"],
+    })
+    database.execute(text("""
+        insert into public.erp_permissions (code, module, description, created_at)
+        values (:code, 'MES', :description, now()) on conflict (code) do nothing
+    """), records)
+    database.execute(text("""
+        insert into public.erp_user_permission_overrides
+            (user_id, permission_code, allowed, reason, assigned_by, assigned_at)
+        values (:target, :code, :allowed, 'Matriz de etapas do MES', :actor, now())
+        on conflict (user_id, permission_code) do update set
+            allowed = excluded.allowed, reason = excluded.reason,
+            assigned_by = excluded.assigned_by, assigned_at = excluded.assigned_at
+    """), records)
+    record_auth_audit(
+        database, user_id=user_id, actor_user_id=session["user_id"], action="MES_POINTING_STAGES_UPDATED",
+        before_data={"configured": POINTING_CONFIGURED in permissions,
+                     "stages": [stage for stage in POINTING_STAGES if pointing_permission(stage) in permissions]},
+        after_data={"configured": True, "stages": sorted(selected)},
+    )
+    database.commit()
+    flash("Etapas de apontamento salvas.", "success")
+    return redirect(url_for("user_pointing_stages", user_id=user_id), code=303)
 
 
 @app.route("/usuarios/<int:user_id>/editar", methods=["POST"])
