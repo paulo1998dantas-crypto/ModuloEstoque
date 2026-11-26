@@ -10,7 +10,7 @@
   <p>Códigos das etapas: {{ stages.keys() | join(', ') }}.</p>
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Usuário atual / perfis</th><th>Login</th><th>Nova senha</th><th>Etapas de apontamento</th></tr></thead>
+      <thead><tr><th>Usuário atual / perfis</th><th>Login</th><th>Nova senha</th><th>Etapas de apontamento</th><th>Ações</th></tr></thead>
       <tbody id="bulk-rows">
         {% for account in accounts %}
         <tr data-current="{{ account.username }}">
@@ -18,6 +18,7 @@
           <td><input aria-label="Login de {{ account.username }}" data-login value="{{ account.username }}" maxlength="80"></td>
           <td><input aria-label="Nova senha de {{ account.username }}" data-password type="password" maxlength="4" pattern="[a-z0-9]{4}" autocomplete="new-password"></td>
           <td><input aria-label="Etapas de {{ account.username }}" data-stages placeholder="Ex.: VIDROS, PREP"></td>
+          <td><button class="btn small" type="button" data-remove>Remover do lote</button></td>
         </tr>
         {% endfor %}
       </tbody>
@@ -29,6 +30,7 @@
       <td><input aria-label="Novo login" data-login maxlength="80"></td>
       <td><input aria-label="Senha inicial" data-password type="password" maxlength="4" pattern="[a-z0-9]{4}" autocomplete="new-password"></td>
       <td><input aria-label="Etapas da nova conta" data-stages placeholder="Ex.: VIDROS, PREP"></td>
+          <td><button class="btn small" type="button" data-remove>Remover do lote</button></td>
     </tr>
   </template>
   <p id="bulk-feedback" role="status"></p>
@@ -44,6 +46,19 @@
     const row = document.getElementById('bulk-new-row').content.cloneNode(true);
     rows.append(row);
     rows.lastElementChild.querySelector('[data-login]').focus();
+  });
+  rows.addEventListener('click', event => {
+    const remove = event.target.closest('[data-remove]');
+    if (!remove) return;
+    const row = remove.closest('tr');
+    const login = row.querySelector('[data-login]').value.trim();
+    const next = row.nextElementSibling?.querySelector('[data-remove]')
+      || row.previousElementSibling?.querySelector('[data-remove]')
+      || document.getElementById('bulk-add');
+    row.remove();
+    document.getElementById('bulk-feedback').textContent =
+      login ? 'Linha de ' + login + ' removida do lote.' : 'Linha nova removida do lote.';
+    next.focus();
   });
   editor.addEventListener('submit', async event => {
     event.preventDefault();
