@@ -753,6 +753,8 @@ def bulk_pointing_access():
         return "Origem inválida.", 403
 
     def invalid(message):
+        if request.accept_mimetypes.best == "application/json":
+            return jsonify(error=message), 400
         flash(message, "danger")
         return render_editor(), 400
 
@@ -828,6 +830,8 @@ def bulk_pointing_access():
         )
     database.commit()
     flash(f"{len(batch)} conta(s) salva(s).", "success")
+    if request.accept_mimetypes.best == "application/json":
+        return jsonify(redirect=url_for("users"))
     return redirect(url_for("users"), code=303)
 
 

@@ -8,7 +8,6 @@
 <form class="panel form-grid" method="post" id="bulk-users" autocomplete="off">
   <p>Senha em branco mantém a atual. Ao informar etapas, o perfil Apontamento é acrescentado e a matriz da conta é substituída. Para manter a matriz atual, deixe as etapas em branco.</p>
   <p>Códigos das etapas: {{ stages.keys() | join(', ') }}.</p>
-  <input type="hidden" name="batch">
   <div class="table-wrap">
     <table>
       <thead><tr><th>Usuário atual / perfis</th><th>Login</th><th>Nova senha</th><th>Etapas de apontamento</th></tr></thead>
@@ -46,7 +45,10 @@
     rows.append(row);
     rows.lastElementChild.querySelector('[data-login]').focus();
   });
-  editor.addEventListener('submit', event => {
+  editor.addEventListener('submit', async event => {
+    event.preventDefault();
+    const feedback = document.getElementById('bulk-feedback');
+    const save = editor.querySelector('[type=submit]');
     const batch = [...rows.querySelectorAll('tr')].map(row => [
       row.dataset.current,
       row.querySelector('[data-login]').value.trim(),
@@ -54,11 +56,39 @@
       row.querySelector('[data-stages]').value.trim(),
     ]).filter(([current, login, password, stages]) => current !== login || password || stages);
     if (!batch.length || batch.length > 50) {
-      event.preventDefault();
-      document.getElementById('bulk-feedback').textContent = 'Edite de 1 a 50 contas antes de salvar.';
+      feedback.textContent = 'Edite de 1 a 50 contas antes de salvar.';
       return;
     }
-    editor.elements.batch.value = batch.map(line => line.join('\t')).join('\n');
+    const incomplete = batch.findIndex(([current, login, password, stages]) =>
+      !login || (!current && (!password || !stages)));
+    if (incomplete >= 0) {
+      feedback.textContent = `Linha ${incomplete + 1} do lote: informe o login e, para uma conta nova, a senha inicial e as etapas.`;
+      return;
+    }
+    const body = new URLSearchParams({
+      batch: batch.map(line => line.join('\t')).join('\n'),
+    });
+    feedback.textContent = 'Salvando alterações…';
+    save.disabled = true;
+    try {
+      const response = await fetch(editor.action, {
+        method: 'POST', headers: {Accept: 'application/json'}, body,
+      });
+      if (response.redirected || !response.headers.get('content-type')?.includes('application/json')) {
+        feedback.textContent = 'Não foi possível confirmar o salvamento. Confira a sessão em outra aba antes de tentar novamente.';
+        return;
+      }
+      const result = await response.json();
+      if (response.ok && result.redirect) {
+        window.location.assign(result.redirect);
+        return;
+      }
+      feedback.textContent = result.error || 'Não foi possível salvar. Confira os dados e tente novamente.';
+    } catch {
+      feedback.textContent = 'A conexão falhou. Confira em outra aba se o lote foi salvo antes de tentar novamente.';
+    } finally {
+      save.disabled = false;
+    }
   });
 </script>
 {% endblock %}
