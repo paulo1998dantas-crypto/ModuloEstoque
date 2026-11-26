@@ -660,6 +660,36 @@ def pointing_permission(stage):
     ).replace("/", "_")
 
 
+def save_pointing_stages(database, user_id, selected, permissions):
+    records = [
+        {"code": pointing_permission(stage), "description": description, "allowed": stage in selected,
+         "target": user_id, "actor": session["user_id"]}
+        for stage, description in POINTING_STAGES.items()
+    ]
+    records.append({
+        "code": POINTING_CONFIGURED, "description": "Matriz de apontamento configurada",
+        "allowed": True, "target": user_id, "actor": session["user_id"],
+    })
+    database.execute(text("""
+        insert into public.erp_permissions (code, module, description, created_at)
+        values (:code, 'MES', :description, now()) on conflict (code) do nothing
+    """), records)
+    database.execute(text("""
+        insert into public.erp_user_permission_overrides
+            (user_id, permission_code, allowed, reason, assigned_by, assigned_at)
+        values (:target, :code, :allowed, 'Matriz de etapas do MES', :actor, now())
+        on conflict (user_id, permission_code) do update set
+            allowed = excluded.allowed, reason = excluded.reason,
+            assigned_by = excluded.assigned_by, assigned_at = excluded.assigned_at
+    """), records)
+    record_auth_audit(
+        database, user_id=user_id, actor_user_id=session["user_id"], action="MES_POINTING_STAGES_UPDATED",
+        before_data={"configured": POINTING_CONFIGURED in permissions,
+                     "stages": [stage for stage in POINTING_STAGES if pointing_permission(stage) in permissions]},
+        after_data={"configured": True, "stages": sorted(selected)},
+    )
+
+
 @app.route("/usuarios/<int:user_id>/etapas-apontamento", methods=["GET", "POST"])
 @login_required
 @permission_required("estoque.users.manage")
@@ -693,36 +723,112 @@ def user_pointing_stages(user_id):
     selected = set(request.form.getlist("stages"))
     if not selected.issubset(POINTING_STAGES):
         return "Etapa inválida.", 400
-    records = [
-        {"code": pointing_permission(stage), "description": description, "allowed": stage in selected,
-         "target": user_id, "actor": session["user_id"]}
-        for stage, description in POINTING_STAGES.items()
-    ]
-    records.append({
-        "code": POINTING_CONFIGURED, "description": "Matriz de apontamento configurada",
-        "allowed": True, "target": user_id, "actor": session["user_id"],
-    })
-    database.execute(text("""
-        insert into public.erp_permissions (code, module, description, created_at)
-        values (:code, 'MES', :description, now()) on conflict (code) do nothing
-    """), records)
-    database.execute(text("""
-        insert into public.erp_user_permission_overrides
-            (user_id, permission_code, allowed, reason, assigned_by, assigned_at)
-        values (:target, :code, :allowed, 'Matriz de etapas do MES', :actor, now())
-        on conflict (user_id, permission_code) do update set
-            allowed = excluded.allowed, reason = excluded.reason,
-            assigned_by = excluded.assigned_by, assigned_at = excluded.assigned_at
-    """), records)
-    record_auth_audit(
-        database, user_id=user_id, actor_user_id=session["user_id"], action="MES_POINTING_STAGES_UPDATED",
-        before_data={"configured": POINTING_CONFIGURED in permissions,
-                     "stages": [stage for stage in POINTING_STAGES if pointing_permission(stage) in permissions]},
-        after_data={"configured": True, "stages": sorted(selected)},
-    )
+    save_pointing_stages(database, user_id, selected, permissions)
     database.commit()
     flash("Etapas de apontamento salvas.", "success")
     return redirect(url_for("user_pointing_stages", user_id=user_id), code=303)
+
+
+@app.route("/usuarios/acessos-em-massa", methods=["GET", "POST"])
+@login_required
+@permission_required("estoque.users.manage")
+def bulk_pointing_access():
+    database = db()
+    if "ADMIN" not in effective_roles(current_user(), database):
+        return "Acesso restrito ao administrador.", 403
+    if not shared_rbac_enabled() or not rbac_schema_ready(database):
+        return "A configuração requer usuários compartilhados.", 409
+    def render_editor():
+        accounts = []
+        for account in database.query(User).filter_by(active=True).order_by(User.username).all():
+            roles = effective_roles(account, database)
+            if "ADMIN" not in roles:
+                accounts.append({"username": account.username, "roles": sorted(roles)})
+        return render_template("bulk_pointing_access.html", stages=POINTING_STAGES, accounts=accounts)
+
+    if request.method == "GET":
+        return render_editor()
+    origin = urlsplit(request.headers.get("Origin", ""))
+    if origin.scheme not in {"http", "https"} or origin.netloc != request.host:
+        return "Origem inválida.", 403
+
+    def invalid(message):
+        flash(message, "danger")
+        return render_editor(), 400
+
+    lines = [line for line in request.form.get("batch", "").splitlines() if line.strip()]
+    if not 1 <= len(lines) <= 50:
+        return invalid("Informe de 1 a 50 usuários por lote.")
+    existing = {}
+    for account in database.query(User).order_by(User.id).with_for_update().all():
+        existing.setdefault(account.username.casefold(), []).append(account)
+    batch = []
+    targets = set()
+    edited = set()
+    for number, line in enumerate(lines, 1):
+        fields = line.split("\t")
+        if len(fields) != 4:
+            return invalid(f"Linha {number}: informe as quatro colunas separadas por tabulação.")
+        current, login, password, raw_stages = (field.strip() for field in fields)
+        if not re.fullmatch(r"[a-zA-Z0-9_.@-]{1,80}", login):
+            return invalid(f"Linha {number}: informe um novo login válido.")
+        if password and not re.fullmatch(r"[a-z0-9]{4}", password):
+            return invalid(f"Linha {number}: a senha inicial deve ter quatro letras minúsculas ou números.")
+        selected = {code.strip() for code in raw_stages.split(",") if code.strip()}
+        if not selected.issubset(POINTING_STAGES):
+            return invalid(f"Linha {number}: informe códigos de etapa válidos.")
+        account = None
+        roles = set()
+        if current:
+            matches = existing.get(current.casefold(), [])
+            account = next((item for item in matches if item.username == current), None)
+            if account is None and len(matches) == 1:
+                account = matches[0]
+            roles = effective_roles(account, database) if account else set()
+            if account is None or not account.active or "ADMIN" in roles or account.id in edited:
+                return invalid(f"Linha {number}: a conta atual precisa ser ativa, única e sem perfil ADMIN.")
+            edited.add(account.id)
+        elif not password or not selected:
+            return invalid(f"Linha {number}: uma conta nova precisa de senha inicial e etapas.")
+        key = login.casefold()
+        if key in targets or any(item is not account for item in existing.get(key, [])):
+            return invalid(f"Linha {number}: o login de destino está em uso ou repetido.")
+        targets.add(key)
+        batch.append((account, roles, login, password, selected))
+
+    actor = session["user_id"]
+    for account, roles, login, password, selected in batch:
+        created = account is None
+        before = {} if created else {"username": account.username, "roles": sorted(roles)}
+        next_roles = roles | {"APONTAMENTO"} if selected else roles
+        credentials_changed = created or account.username != login or bool(password)
+        if created:
+            account = User(username=login, password_hash=hash_password(password),
+                           role="APONTAMENTO", active=True, auth_version=1)
+            database.add(account)
+            database.flush()
+        else:
+            account.username = login
+            if password:
+                account.password_hash = hash_password(password)
+            if credentials_changed or next_roles != roles:
+                account.auth_version = int(account.auth_version or 1) + 1
+        if next_roles != roles:
+            sync_user_roles(database, account.id, next_roles, assigned_by=actor)
+        if selected:
+            permissions = set(database.execute(text("""
+                select permission_code from public.erp_user_permission_overrides
+                where user_id = :target and allowed
+            """), {"target": account.id}).scalars())
+            save_pointing_stages(database, account.id, selected, permissions)
+        record_auth_audit(
+            database, user_id=account.id, actor_user_id=actor, action="MES_POINTING_BULK_USER_SAVED",
+            before_data=before, after_data={"username": login, "roles": sorted(next_roles),
+                                            "password_changed": bool(password)},
+        )
+    database.commit()
+    flash(f"{len(batch)} conta(s) salva(s).", "success")
+    return redirect(url_for("users"), code=303)
 
 
 @app.route("/usuarios/<int:user_id>/editar", methods=["POST"])

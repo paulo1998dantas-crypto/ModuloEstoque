@@ -29,6 +29,9 @@
 
     <section class="panel">
         <h2>Usuarios cadastrados</h2>
+        {% if can_manage_pointing %}
+        <a class="btn primary" href="{{ url_for('bulk_pointing_access') }}">Editar usuários em massa</a>
+        {% endif %}
         <div class="table-wrap">
             <table>
                 <thead><tr><th>Usuario</th><th>Perfis</th><th>Status</th><th>Edicao</th></tr></thead>

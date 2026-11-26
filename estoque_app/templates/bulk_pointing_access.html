@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}Edição em massa de usuários - Estoque{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div><h1>Edição em massa de usuários</h1><p>Altere as linhas desejadas e salve tudo de uma vez.</p></div>
+  <a class="btn" href="{{ url_for('users') }}">Voltar a Usuários</a>
+</section>
+<form class="panel form-grid" method="post" id="bulk-users" autocomplete="off">
+  <p>Senha em branco mantém a atual. Ao informar etapas, o perfil Apontamento é acrescentado e a matriz da conta é substituída. Para manter a matriz atual, deixe as etapas em branco.</p>
+  <p>Códigos das etapas: {{ stages.keys() | join(', ') }}.</p>
+  <input type="hidden" name="batch">
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Usuário atual / perfis</th><th>Login</th><th>Nova senha</th><th>Etapas de apontamento</th></tr></thead>
+      <tbody id="bulk-rows">
+        {% for account in accounts %}
+        <tr data-current="{{ account.username }}">
+          <td><strong>{{ account.username }}</strong><br>{{ account.roles | join(', ') }}</td>
+          <td><input aria-label="Login de {{ account.username }}" data-login value="{{ account.username }}" maxlength="80"></td>
+          <td><input aria-label="Nova senha de {{ account.username }}" data-password type="password" maxlength="4" pattern="[a-z0-9]{4}" autocomplete="new-password"></td>
+          <td><input aria-label="Etapas de {{ account.username }}" data-stages placeholder="Ex.: VIDROS, PREP"></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <template id="bulk-new-row">
+    <tr data-current="">
+      <td>Nova conta</td>
+      <td><input aria-label="Novo login" data-login maxlength="80"></td>
+      <td><input aria-label="Senha inicial" data-password type="password" maxlength="4" pattern="[a-z0-9]{4}" autocomplete="new-password"></td>
+      <td><input aria-label="Etapas da nova conta" data-stages placeholder="Ex.: VIDROS, PREP"></td>
+    </tr>
+  </template>
+  <p id="bulk-feedback" role="status"></p>
+  <div class="button-row">
+    <button class="btn" type="button" id="bulk-add">Adicionar conta</button>
+    <button class="btn primary" type="submit">Salvar alterações</button>
+  </div>
+</form>
+<script>
+  const editor = document.getElementById('bulk-users');
+  const rows = document.getElementById('bulk-rows');
+  document.getElementById('bulk-add').addEventListener('click', () => {
+    const row = document.getElementById('bulk-new-row').content.cloneNode(true);
+    rows.append(row);
+    rows.lastElementChild.querySelector('[data-login]').focus();
+  });
+  editor.addEventListener('submit', event => {
+    const batch = [...rows.querySelectorAll('tr')].map(row => [
+      row.dataset.current,
+      row.querySelector('[data-login]').value.trim(),
+      row.querySelector('[data-password]').value,
+      row.querySelector('[data-stages]').value.trim(),
+    ]).filter(([current, login, password, stages]) => current !== login || password || stages);
+    if (!batch.length || batch.length > 50) {
+      event.preventDefault();
+      document.getElementById('bulk-feedback').textContent = 'Edite de 1 a 50 contas antes de salvar.';
+      return;
+    }
+    editor.elements.batch.value = batch.map(line => line.join('\t')).join('\n');
+  });
+</script>
+{% endblock %}
