@@ -22,6 +22,9 @@ async function api(path="",payload){
 }
 const today=()=>new Date().toLocaleDateString("en-CA",{timeZone:"America/Sao_Paulo"});
 function button(text,fn){const b=node("button",text);b.type="button";b.addEventListener("click",fn);return b;}
+const closedOrderLabel=order=>"O.C. "+order.numero_oc+" · "+(order.fornecedor_nome||"Fornecedor não informado");
+const closedOrderStatus=order=>order.technical_status==="CONCLUIDA"?"Tecnicamente concluída":
+ ({RECEBIDA:"Recebida",CONCLUIDA:"Concluída",ENCERRADA_COM_SALDO:"Encerrada com saldo"}[order.status]||order.status);
 let allocationInputs=[];
 function renderAllocationInputs(row,orders){
  const container=$("pr-allocate-lines");container.replaceChildren();allocationInputs=[];
@@ -71,6 +74,7 @@ function showDetails(row){
   ["Assumida em",date(row.assumed_at)],["Assumida por",row.assumed_by],
   ["Atualizada em",date(row.updated_at)],["Pedidos alocados",(row.purchase_orders||[]).map(o=>"O.C. "+o.numero_oc+" · "+qty(o.quantity)+" "+row.unidade+" · "+o.fornecedor_nome+" · "+(o.purchase_technical_status==="CONCLUIDA"?"Tecnicamente concluída · vínculo histórico":o.purchase_status)+" · "+date(o.linked_at)+" · "+o.linked_by).join("\n")||row.numero_oc||row.anticipation_numero_oc,true],
   ["Quantidade alocada",qty(row.allocated_quantity||0)],["Quantidade restante",qty(row.remaining_quantity??row.quantity)],
+  ["O.C.s encerradas de referência",(row.closed_order_references||[]).map(closedOrderLabel).join("\n"),true],
   ["Fornecedor",row.fornecedor_nome||row.anticipation_fornecedor_nome],["Status do pedido",row.purchase_status||row.anticipation_purchase_status],
   ["Saldo pendente no pedido",row.anticipation_pending_quantity==null?"—":qty(row.anticipation_pending_quantity)],
   ["Previsão do pedido",date(row.anticipation_delivery_date)],["Nova data negociada",date(row.anticipation_confirmed_delivery_date)],
@@ -145,9 +149,11 @@ function render(){
   if(!(row.purchase_orders||[]).length){if(supplier)line(order,supplier);if(orderStatus)line(order,orderStatus,true);}
   if(anticipation){line(order,"Saldo: "+qty(row.anticipation_pending_quantity||0)+" "+row.unidade);line(order,"Previsão: "+date(row.anticipation_delivery_date));}
   if(row.anticipation_confirmed_delivery_date)line(order,"Negociada: "+date(row.anticipation_confirmed_delivery_date));
+  for(const reference of row.closed_order_references||[])line(order,closedOrderLabel(reference)+" · referência",true);
   const actionCell=cell("Ações","pr-actions-cell");actionCell.append(button("Detalhes",()=>showDetails(row)));
   const menu=node("details",null,"pr-row-menu");menu.append(node("summary","Ações"));
   const actions=node("div",null,"pr-row-actions");actions.append(button("Histórico",()=>showHistory(row.id)));
+  if(cfg.can_link_closed_orders)actions.append(button("Vincular O.C. encerrada",()=>openClosedOrderLink(row)));
   const isOwner=String(row.requested_by_id)===String(cfg.user_id);
   const canEditOrigin=cfg.can_edit_origin&&row.origin===cfg.origin&&row.status==="SOLICITADA";
   const canEditRequest=pending&&(cfg.can_manage||canEditOrigin||(isOwner&&row.status==="SOLICITADA"));
@@ -310,9 +316,11 @@ async function showHistory(id){
   content.append(node("p",qty(data.request.quantity)+" "+data.request.unidade+" · Necessidade: "+date(data.request.needed_at)+" · Solicitante: "+data.request.requested_by));
   for(const event of data.events){
    const box=node("section",null,"pr-event");
-   const title=event.action==="NORMALIZACAO_REFERENCIAS"?"Padronização de referências históricas":event.action.replaceAll("_"," ");
+   const title=event.action==="VINCULAR_OC_ENCERRADA"?"Vínculo com O.C. encerrada":
+    event.action==="NORMALIZACAO_REFERENCIAS"?"Padronização de referências históricas":event.action.replaceAll("_"," ");
    box.append(node("strong",title),node("p",event.created_at?event.actor+" · "+date(event.created_at):event.actor));
    const before=event.before_data||{},after=event.after_data||{};
+   if(after.closed_order)box.append(node("p",closedOrderLabel(after.closed_order)+" · "+closedOrderStatus(after.closed_order)));
    if(before.status!==after.status)box.append(node("p",(labels[before.status]||"Nova solicitação")+" → "+(labels[after.status]||after.status)));
    if(event.action==="CONCLUIR_MANUAL")box.append(node("p","Evidência: "+(after.completion_evidence||"—")));
    if(event.action==="EDITAR"||event.action==="EDITAR_QUANTIDADE_ADMIN"){
@@ -436,6 +444,59 @@ requestDateForm.onsubmit=async event=>{
   await load();
  }catch(e){error.textContent=e.message;}
  finally{requestDateSave.disabled=requestDateCancel.disabled=false;}
+};
+let closedOrderRow=null,closedOrderSearch=0;
+const closedDialog=$("pr-closed-order-dialog"),closedQuery=$("pr-closed-order-search");
+const closedChoices=$("pr-closed-order-select"),closedSave=$("pr-closed-order-save");
+const closedCancel=$("pr-closed-order-cancel"),closedSearchButton=$("pr-closed-order-find");
+const closedMessage=$("pr-closed-order-message");
+function resetClosedOrderChoices(){
+ const empty=node("option","Selecione uma O.C.");empty.value="";
+ closedChoices.replaceChildren(empty);closedChoices.disabled=true;closedSave.disabled=true;
+}
+function openClosedOrderLink(row){
+ closedOrderRow=row;closedOrderSearch++;
+ $("pr-closed-order-request").textContent="SOL-"+row.id.slice(0,8).toUpperCase()+" · "+row.sku_codigo;
+ closedQuery.value="";$("pr-closed-order-reason").value="";closedMessage.textContent="";
+ resetClosedOrderChoices();closedDialog.showModal();
+}
+async function findClosedOrders(){
+ const query=closedQuery.value.trim();
+ if(!query){closedMessage.textContent="Informe o número da O.C.";return;}
+ const search=++closedOrderSearch;
+ resetClosedOrderChoices();closedMessage.textContent="Buscando O.C.s encerradas…";
+ try{
+  const result=await api("/closed-orders?q="+encodeURIComponent(query));
+  if(search!==closedOrderSearch||!closedDialog.open)return;
+  const items=result.items||[];
+  for(const order of items){
+   const option=node("option",closedOrderLabel(order)+" · "+closedOrderStatus(order));
+   option.value=order.id;closedChoices.append(option);
+  }
+  closedChoices.disabled=!items.length;
+  closedMessage.textContent=items.length?"Selecione a O.C. correspondente.":"Nenhuma O.C. encerrada encontrada.";
+ }catch(e){if(search===closedOrderSearch&&closedDialog.open)closedMessage.textContent=e.message;}
+}
+closedSearchButton.onclick=findClosedOrders;
+closedQuery.oninput=()=>{closedOrderSearch++;resetClosedOrderChoices();closedMessage.textContent="";};
+closedQuery.onkeydown=event=>{if(event.key==="Enter"){event.preventDefault();findClosedOrders();}};
+closedChoices.onchange=()=>{closedSave.disabled=!closedChoices.value;};
+closedCancel.onclick=()=>closedDialog.close();
+closedDialog.addEventListener("cancel",event=>{if(closedCancel.disabled)event.preventDefault();});
+$("pr-closed-order-form").onsubmit=async event=>{
+ event.preventDefault();
+ const row=closedOrderRow,orderId=closedChoices.value,reason=$("pr-closed-order-reason").value.trim();
+ if(!row||!orderId||closedSave.disabled)return;
+ if(!reason){closedMessage.textContent="Informe o motivo do vínculo.";return;}
+ closedSave.disabled=closedCancel.disabled=closedSearchButton.disabled=closedQuery.disabled=closedChoices.disabled=true;
+ try{
+  await api("/"+encodeURIComponent(row.id)+"/action",{
+   action:"VINCULAR_OC_ENCERRADA",version:row.version,purchase_order_id:orderId,reason,
+  });
+  closedDialog.close();closedOrderRow=null;
+  message("O.C. encerrada vinculada como referência.");await load();
+ }catch(e){closedMessage.textContent=e.message;}
+ finally{closedSave.disabled=closedCancel.disabled=closedSearchButton.disabled=closedQuery.disabled=closedChoices.disabled=false;}
 };
 $("pr-close-history").onclick=()=>$("pr-history").close();
 $("pr-confirm-anticipation-cancel").onclick=()=>{$("pr-confirm-anticipation").close();closingAnticipationRow=null;};

@@ -1006,6 +1006,65 @@ class PurchaseRequestTests(unittest.TestCase):
         self.order([row["id"]])
         with self.assertRaises(ValueError): pr.prepare(self.db,[row["id"]],self.buyer)
 
+    def test_closed_order_reference_accepts_closed_orders_without_allocating_or_completing(self):
+        row = self.request()
+        candidates = {}
+        for status in ("RECEBIDA", "CONCLUIDA", "ENCERRADA_COM_SALDO", "EMITIDA", "CANCELADA"):
+            order = self.order([], key="FIND-CLOSED-" + status)
+            candidates[status] = order
+            self.db.execute(pr.orders.update().where(
+                pr.order_condition(self.db, pr.orders.c.id, order["id"])).values(status=status))
+        self.db.commit()
+        with self.assertRaises(PermissionError):
+            pr.closed_order_options(self.db, "FIND-CLOSED", self.operator)
+        found = pr.closed_order_options(self.db, "FIND-CLOSED", self.buyer)["items"]
+        self.assertEqual({"RECEBIDA", "CONCLUIDA", "ENCERRADA_COM_SALDO"}, {o["status"] for o in found})
+        self.assertEqual([], pr.closed_order_options(self.db, "%", self.buyer)["items"])
+
+        payload = {"action": "VINCULAR_OC_ENCERRADA", "version": row["version"],
+                   "purchase_order_id": candidates["ENCERRADA_COM_SALDO"]["id"], "reason": "Referência do atendimento"}
+        with self.assertRaises(PermissionError):
+            pr.transition(self.db, row["id"], payload, self.operator)
+        with self.assertRaisesRegex(ValueError, "Informe o motivo"):
+            pr.transition(self.db, row["id"], dict(payload, reason=" "), self.buyer)
+        for status in ("EMITIDA", "CANCELADA"):
+            with self.assertRaisesRegex(ValueError, "Selecione uma O.C."):
+                pr.transition(self.db, row["id"], dict(payload, purchase_order_id=candidates[status]["id"]), self.buyer)
+        updated = pr.transition(self.db, row["id"], payload, self.buyer)["request"]
+        self.db.commit()
+        self.assertEqual("SOLICITADA", updated["status"])
+        self.assertIsNone(updated["purchase_order_id"])
+        self.assertIsNone(updated["completed_at"])
+        self.assertEqual([], updated["purchase_orders"])
+        self.assertEqual(Decimal("2"), Decimal(updated["remaining_quantity"]))
+        self.assertEqual(Decimal("0"), Decimal(updated["allocated_quantity"]))
+        self.assertEqual(candidates["ENCERRADA_COM_SALDO"]["id"], updated["closed_order_references"][0]["id"])
+        self.assertEqual([], pr.active_allocations(self.db, row["id"]))
+        listed = pr.listing(self.db, {"q": "FIND-CLOSED-ENCERRADA_COM_SALDO"})["items"]
+        self.assertEqual([row["id"]], [item["id"] for item in listed])
+        self.assertEqual(updated["closed_order_references"], listed[0]["closed_order_references"])
+        with self.assertRaisesRegex(ValueError, "já está vinculada"):
+            pr.transition(self.db, row["id"], dict(payload, version=updated["version"]), self.buyer)
+        event = pr.visible_history(self.db, row["id"])["events"][-1]
+        self.assertEqual("VINCULAR_OC_ENCERRADA", event["action"])
+        self.assertEqual(payload["reason"], event["reason"])
+        self.assertEqual("ENCERRADA_COM_SALDO", event["after_data"]["closed_order"]["status"])
+
+    def test_closed_order_reference_preserves_completed_request_and_allocations(self):
+        row = self.request()
+        allocated = self.order([row["id"]])
+        closed = close_purchase_order_technical(
+            self.db, self.order([], key="CLOSED-REF-2")["id"], self.buyer.username, "Pedido atendido")
+        before = pr.history(self.db, row["id"])["request"]
+        after = pr.transition(self.db, row["id"], {"action": "VINCULAR_OC_ENCERRADA",
+            "version": before["version"], "purchase_order_id": closed["id"],
+            "reason": "O.C. anterior para conferência"}, self.buyer)["request"]
+        self.assertEqual("CONCLUIDA", after["status"])
+        self.assertEqual(allocated["id"], after["purchase_order_id"])
+        self.assertEqual(before["purchase_orders"], after["purchase_orders"])
+        self.assertEqual(before["completed_at"], after["completed_at"])
+        self.assertEqual(closed["id"], after["closed_order_references"][0]["id"])
+
 class PurchaseRequestRouteTests(unittest.TestCase):
     # Reuse fixtures only; run route tests without inheriting the domain suite.
     setUpBase = legacy.ErpSkuResolutionTest.setUp

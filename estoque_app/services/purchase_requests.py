@@ -13,6 +13,7 @@ metadata = MetaData()
 _UNSET = object()
 _REQUEST_DATE_ACTIONS = {"ALTERAR_DATA_NECESSIDADE", "ALTERAR_DATA_SOLICITACAO"}
 _REQUEST_DATE_FIELDS = {"created_at", "needed_at"}
+_CLOSED_ORDER_LINK = "VINCULAR_OC_ENCERRADA"
 requests = Table("erp_purchase_requests", metadata,
     Column("id", String(36), primary_key=True),
     Column("origin", String(20), nullable=False),
@@ -110,6 +111,74 @@ def _order_is_open(order):
     """Physical and technical status must both allow further purchases/receipts."""
     return bool(order and order["status"] in {"EMITIDA", "PARCIALMENTE_RECEBIDA"}
                 and order.get("technical_status") != "CONCLUIDA")
+
+def _closed_order_filter():
+    return (
+        orders.c.status.not_in({"CANCELADA", "RASCUNHO"}),
+        or_(orders.c.status.in_({"RECEBIDA", "CONCLUIDA", "ENCERRADA_COM_SALDO"}),
+            orders.c.technical_status == "CONCLUIDA"),
+        func.trim(orders.c.numero_oc) != "",
+    )
+
+def closed_order_options(db, query, user):
+    require_ready(db)
+    require_buyer(db, user)
+    query = str(query or "").strip()[:80]
+    if not query:
+        return {"items": []}
+    rows = db.execute(select(orders.c.id, orders.c.numero_oc, orders.c.fornecedor_nome,
+        orders.c.status, orders.c.technical_status).where(
+            *_closed_order_filter(), orders.c.numero_oc.icontains(query, autoescape=True)
+        ).order_by(orders.c.numero_oc, orders.c.id).limit(25)).mappings()
+    return {"items": [encode(dict(row)) for row in rows]}
+
+def attach_closed_order_references(db, items):
+    by_id = {item["id"]: item for item in items}
+    ids = list(by_id)
+    for item in items:
+        item["closed_order_references"] = []
+    for start in range(0, len(ids), 500):
+        rows = db.execute(select(events.c.request_id, events.c.after_data, events.c.created_at,
+            events.c.actor).where(events.c.request_id.in_(ids[start:start + 500]),
+                events.c.action == _CLOSED_ORDER_LINK)
+            .order_by(events.c.created_at, events.c.id)).mappings()
+        for row in rows:
+            order = row["after_data"]["closed_order"]
+            by_id[row["request_id"]]["closed_order_references"].append(
+                dict(order, linked_at=row["created_at"], linked_by=row["actor"]))
+
+def link_closed_order(db, row, payload, user):
+    order_id = uid(payload.get("purchase_order_id"))
+    reason = str(payload.get("reason") or "").strip()
+    if not reason or len(reason) > 4000:
+        raise ValueError("Informe o motivo do vínculo (até 4.000 caracteres).")
+    try:
+        # Another flow can lock the O.C. before the request. Never wait in reverse order.
+        order = db.execute(select(orders.c.id, orders.c.numero_oc, orders.c.fornecedor_nome,
+            orders.c.status, orders.c.technical_status).where(
+                order_condition(db, orders.c.id, order_id), *_closed_order_filter()
+            ).with_for_update(read=True, nowait=True)).mappings().first()
+    except Exception as exc:
+        original = getattr(exc, "orig", None)
+        if (getattr(original, "pgcode", None) or getattr(original, "sqlstate", None)) == "55P03":
+            raise ValueError("A O.C. está sendo alterada. Atualize e tente novamente.") from exc
+        raise
+    if order is None:
+        raise ValueError("Selecione uma O.C. recebida, encerrada ou tecnicamente concluída.")
+    existing = request_snapshot(db, row)["purchase_orders"]
+    if any(str(link["purchase_order_id"]) == order_id for link in existing) or db.execute(
+        select(events.c.id).where(events.c.request_id == row["id"], events.c.action == _CLOSED_ORDER_LINK,
+            events.c.after_data["closed_order"]["id"].as_string() == order_id).limit(1)
+    ).first():
+        raise ValueError("Esta O.C. já está vinculada à solicitação.")
+    row.update(version=row["version"] + 1, updated_at=now())
+    db.execute(requests.update().where(requests.c.id == row["id"]).values(
+        version=row["version"], updated_at=row["updated_at"]))
+    audit(db, {"id": row["id"], "version": row["version"], "closed_order": dict(order)},
+          user, _CLOSED_ORDER_LINK, reason=reason)
+    result = request_snapshot(db, row)
+    attach_closed_order_references(db, [result])
+    return {"request": encode(result)}
 
 def lock_request_materials(db, sku_ids):
     """Serialize reference changes for each material until commit/rollback."""
@@ -1014,10 +1083,13 @@ def listing(db, filters, user=None, *, paginate=True):
             orders, order_condition(db, request_orders.c.purchase_order_id, orders.c.id)))\
             .where(request_orders.c.request_id == requests.c.id,
                    request_orders.c.status == "ATIVA", orders.c.numero_oc.ilike(term)).exists() if multi_order_ready(db) else False
+        referenced_purchase = select(1).where(events.c.request_id == requests.c.id,
+            events.c.action == _CLOSED_ORDER_LINK,
+            events.c.after_data["closed_order"]["numero_oc"].as_string().ilike(term)).exists()
         statement = statement.where(or_(*[c.ilike(term) for c in
             (requests.c.sku_codigo, requests.c.descricao, requests.c.requested_by,
              requests.c.reference, requests.c.sector, requests.c.buyer, orders.c.numero_oc,
-             anticipated_order.c.numero_oc)], linked_reference, linked_purchase))
+             anticipated_order.c.numero_oc)], linked_reference, linked_purchase, referenced_purchase))
     for key, comparison in (("from", True), ("to", False)):
         if filters.get(key):
             try: value = date.fromisoformat(filters[key])
@@ -1054,6 +1126,7 @@ def listing(db, filters, user=None, *, paginate=True):
     items = attach_purchase_orders(db, items)
     items = attach_reference_data(db, items)
     items = attach_assumption_data(db, items)
+    attach_closed_order_references(db, items)
     items = [encode(item) for item in items]
     return {"items": items, "total": count, "page": page,
             "counts": dict(counts), "overdue": overdue}
@@ -1236,6 +1309,8 @@ def transition(db, request_id, payload, user):
         raise ValueError("A solicitação foi alterada por outro usuário. Atualize a tabela.")
     if admin_action:
         return administer_request(db, row, payload, user)
+    if action == _CLOSED_ORDER_LINK:
+        return link_closed_order(db, row, payload, user)
     if date_action:
         change_request_date = action == "ALTERAR_DATA_SOLICITACAO"
         field = "created_at" if change_request_date else "needed_at"

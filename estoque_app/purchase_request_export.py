@@ -51,6 +51,7 @@ COLUMNS = [
     ("Forma de conclusão", "completion_mode", 24),
     ("Motivo da conclusão manual", "completion_reason", 65),
     ("Evidência do atendimento", "completion_evidence", 80),
+    ("O.C.s encerradas de referência", "closed_order_references_display", 60),
 ]
 DATE_FIELDS = {"needed_at", "anticipation_delivery_date", "anticipation_confirmed_delivery_date"}
 TIME_FIELDS = {"created_at", "updated_at", "completed_at", "assumed_at"}
@@ -131,6 +132,9 @@ def build_workbook(data, filters=None, exported_by="", generated_at=None):
         row["allocated_orders_display"] = "\n".join(
             f"O.C. {item.get('numero_oc', '')}: {item['quantity']} {row.get('unidade_solicitada') or row['unidade']} · {item.get('fornecedor_nome', '')} · {item.get('purchase_status', '')} · {item.get('linked_by', '')}"
             for item in row.get("purchase_orders", []))
+        row["closed_order_references_display"] = "\n".join(
+            f"O.C. {item['numero_oc']} · {item.get('fornecedor_nome') or 'Fornecedor não informado'}"
+            for item in row.get("closed_order_references", []))
         row.update(number="SOL-" + row["id"][:8].upper(),
                    origin_label="Almoxarifado" if row["origin"] == "ESTOQUE" else "PCP",
                    type_label="CONCLUÍDO" if row["status"] == "CONCLUIDA" else

@@ -66,6 +66,19 @@
     <label>Motivo / confirmação do fornecedor<textarea id="pr-allocate-reason" maxlength="4000" rows="3" required placeholder="Registre a confirmação e/ou protocolo do fornecedor"></textarea></label>
     <div class="pr-actions"><button type="button" id="pr-allocate-save">Salvar alocações</button></div>
   </dialog>
+  <dialog id="pr-closed-order-dialog" class="pr-confirm-dialog" aria-labelledby="pr-closed-order-title">
+    <div class="pr-heading"><h2 id="pr-closed-order-title">Vincular O.C. encerrada</h2><button type="button" id="pr-closed-order-cancel">Cancelar</button></div>
+    <p id="pr-closed-order-request" class="pr-note"></p>
+    <p class="pr-note">O pedido ficará como referência. A quantidade alocada e o status da solicitação serão preservados.</p>
+    <form id="pr-closed-order-form" class="pr-form">
+      <label>Número da O.C.<input id="pr-closed-order-search" type="search" maxlength="80" autocomplete="off" autofocus></label>
+      <div class="pr-actions"><button id="pr-closed-order-find" type="button">Buscar O.C.</button></div>
+      <label class="pr-wide">O.C. encerrada<select id="pr-closed-order-select" required disabled></select></label>
+      <label class="pr-wide">Motivo do vínculo<textarea id="pr-closed-order-reason" maxlength="4000" rows="3" required></textarea></label>
+      <p id="pr-closed-order-message" class="pr-wide pr-note" role="status"></p>
+      <div class="pr-wide pr-actions"><button id="pr-closed-order-save" type="submit" disabled>Vincular como referência</button></div>
+    </form>
+  </dialog>
   <dialog id="pr-request-date-dialog" class="pr-confirm-dialog" aria-labelledby="pr-request-date-title">
     <div class="pr-heading"><h2 id="pr-request-date-title">Alterar data</h2><button type="button" id="pr-request-date-cancel">Cancelar</button></div>
     <p id="pr-request-date-context" class="pr-note"></p>
@@ -111,5 +124,5 @@
   {% endif %}
 </section>
 <script id="pr-config" type="application/json">{{ request_config|tojson }}</script>
-<script src="/static/purchase_requests.js?v=20261128-datas-vigentes" defer></script>
+<script src="/static/purchase_requests.js?v=20261128-oc-encerrada" defer></script>
 

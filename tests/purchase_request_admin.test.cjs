@@ -43,6 +43,37 @@ test('comprador pode alterar as duas datas em qualquer situação, inclusive com
   }
  }
 });
+test('ação de vínculo com O.C. encerrada fica disponível ao comprador inclusive em solicitações concluídas',()=>{
+ for(const canLink of [true,false]){
+  const ctx=context(false);ctx.cfg.can_link_closed_orders=canLink;ctx.rows=[row('CONCLUIDA')];
+  vm.runInContext(section('function render(){','async function load(){'),ctx);ctx.render();
+  const actions=buttons(ctx.$('pr-rows')).map(button=>button.textContent);
+  assert.equal(actions.includes('Vincular O.C. encerrada'),canLink);
+ }
+});
+test('busca e vínculo da O.C. encerrada enviam somente o pedido escolhido e o motivo',async()=>{
+ const ctx=context(false);
+ ctx.api=async(path,payload)=>{
+  ctx.calls.push(['api',path,payload]);
+  return {ok:true,items:[{id:'oc-1',numero_oc:'103',status:'RECEBIDA'}]};
+ };
+ vm.runInContext(section('const closedOrderLabel=','let allocationInputs='),ctx);
+ vm.runInContext(section('let closedOrderRow=', '$("pr-close-history").onclick'),ctx);
+ ctx.openClosedOrderLink(row('CONCLUIDA'));
+ ctx.$('pr-closed-order-search').value='103';
+ await ctx.$('pr-closed-order-find').onclick();
+ assert.equal(ctx.calls[0][1],'/closed-orders?q=103');
+ ctx.$('pr-closed-order-select').value='oc-1';ctx.$('pr-closed-order-select').onchange();
+ await ctx.$('pr-closed-order-form').onsubmit({preventDefault(){}});
+ assert.equal(ctx.calls.length,1);
+ ctx.$('pr-closed-order-reason').value='Pedido histórico';
+ await ctx.$('pr-closed-order-form').onsubmit({preventDefault(){}});
+ const payload=ctx.calls.filter(call=>call[0]==='api')[1][2];
+ assert.deepEqual(JSON.parse(JSON.stringify(payload)),{
+  action:'VINCULAR_OC_ENCERRADA',version:4,purchase_order_id:'oc-1',reason:'Pedido histórico',
+ });
+ assert.equal(ctx.$('pr-closed-order-dialog').open,false);
+});
 test('somente ADMIN vê ambas ações em todos status inclusive concluído/cancelado',()=>{
  for(const admin of [true,false])for(const status of ['SOLICITADA','EM_COMPRAS','CONCLUIDA','CANCELADA']){
   const ctx=context(admin);ctx.rows=[row(status)];
