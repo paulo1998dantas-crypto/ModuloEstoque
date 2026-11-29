@@ -66,6 +66,16 @@
     <label>Motivo / confirmação do fornecedor<textarea id="pr-allocate-reason" maxlength="4000" rows="3" required placeholder="Registre a confirmação e/ou protocolo do fornecedor"></textarea></label>
     <div class="pr-actions"><button type="button" id="pr-allocate-save">Salvar alocações</button></div>
   </dialog>
+  <dialog id="pr-need-date-dialog" class="pr-confirm-dialog" aria-labelledby="pr-need-date-title">
+    <div class="pr-heading"><h2 id="pr-need-date-title">Alterar data de necessidade</h2><button type="button" id="pr-need-date-cancel">Cancelar</button></div>
+    <p id="pr-need-date-request" class="pr-note"></p>
+    <form id="pr-need-date-form" class="pr-form">
+      <label class="pr-wide">Nova data de necessidade<input id="pr-need-date-value" type="date" required autofocus></label>
+      <label class="pr-wide">Motivo da alteração (opcional)<textarea id="pr-need-date-reason" maxlength="4000" rows="2"></textarea></label>
+      <p id="pr-need-date-error" class="pr-wide pr-error" role="alert"></p>
+      <div class="pr-wide pr-actions"><button id="pr-need-date-save" type="submit">Salvar data</button></div>
+    </form>
+  </dialog>
   <dialog id="pr-edit-request" class="pr-confirm-dialog">
     <div class="pr-heading"><div><h2>Editar solicitação</h2><p>A alteração ficará registrada no histórico.</p></div><button type="button" id="pr-edit-cancel">Fechar</button></div>
     <form id="pr-edit-form" class="pr-form">
@@ -101,5 +111,5 @@
   {% endif %}
 </section>
 <script id="pr-config" type="application/json">{{ request_config|tojson }}</script>
-<script src="/static/purchase_requests.js?v=20261028-conclusao-manual" defer></script>
+<script src="/static/purchase_requests.js?v=20261128-data-necessidade" defer></script>
 

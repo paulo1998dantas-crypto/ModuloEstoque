@@ -151,6 +151,9 @@ function render(){
   const isOwner=String(row.requested_by_id)===String(cfg.user_id);
   const canEditOrigin=cfg.can_edit_origin&&row.origin===cfg.origin&&row.status==="SOLICITADA";
   const canEditRequest=pending&&(cfg.can_manage||canEditOrigin||(isOwner&&row.status==="SOLICITADA"));
+  if(cfg.can_change_any_need_date||(canEditOrigin&&!row.purchase_order_id)){
+   actionCell.append(button("Alterar data de necessidade",()=>openNeedDate(row)));
+  }
   if(canEditRequest){actions.append(button("Editar",()=>openEdit(row)));actions.append(button("Excluir",()=>excludeRequest(row)));}
   if(cfg.can_admin){
    actions.append(button("Alterar quantidade (ADMIN)",()=>openAdminRequest(row,false)));
@@ -304,10 +307,15 @@ async function showHistory(id){
   content.append(node("p",qty(data.request.quantity)+" "+data.request.unidade+" · Necessidade: "+date(data.request.needed_at)+" · Solicitante: "+data.request.requested_by));
   for(const event of data.events){
    const box=node("section",null,"pr-event");
-   box.append(node("strong",event.action==="NORMALIZACAO_REFERENCIAS"?"Padronização de referências históricas":event.action.replaceAll("_"," ")),node("p",event.actor+" · "+date(event.created_at)));
+   const title=event.action==="ALTERAR_DATA_NECESSIDADE"?"Alteração da data de necessidade":
+    event.action==="NORMALIZACAO_REFERENCIAS"?"Padronização de referências históricas":event.action.replaceAll("_"," ");
+   box.append(node("strong",title),node("p",event.actor+" · "+date(event.created_at)));
    const before=event.before_data||{},after=event.after_data||{};
    if(before.status!==after.status)box.append(node("p",(labels[before.status]||"Nova solicitação")+" → "+(labels[after.status]||after.status)));
    if(event.action==="CONCLUIR_MANUAL")box.append(node("p","Evidência: "+(after.completion_evidence||"—")));
+   if(event.action==="ALTERAR_DATA_NECESSIDADE"){
+    box.append(node("p","Data de necessidade: "+date(before.needed_at)+" → "+date(after.needed_at)));
+   }
    if(event.action==="EDITAR"||event.action==="EDITAR_QUANTIDADE_ADMIN"){
     const fields={sku_codigo:"SKU",descricao:"Descrição",unidade:"Unidade",quantity:"Quantidade",needed_at:"Data de necessidade",sector:"Setor",reference:"Referência",notes:"Observações",request_type:"Classificação"};
     for(const [key,label] of Object.entries(fields))if(String(before[key]??"")!==String(after[key]??""))box.append(node("p",label+": "+(before[key]||"—")+" → "+(after[key]||"—")));
@@ -384,6 +392,38 @@ async function act(row,action){
  if(!reason||!reason.trim())return;
  try{await api("/"+encodeURIComponent(row.id)+"/action",{action,reason,version:row.version});message("Atualização registrada no histórico.");await load();}catch(e){message(e.message,true);}
 }
+let needDateRow=null;
+const needDateDialog=$("pr-need-date-dialog"),needDateForm=$("pr-need-date-form");
+const needDateSave=$("pr-need-date-save"),needDateCancel=$("pr-need-date-cancel");
+function openNeedDate(row){
+ needDateRow=row;
+ $("pr-need-date-request").textContent="SOL-"+row.id.slice(0,8).toUpperCase()+" · "+row.sku_codigo+" · Data atual: "+date(row.needed_at);
+ $("pr-need-date-value").value=row.needed_at;
+ $("pr-need-date-reason").value="";
+ $("pr-need-date-error").textContent="";
+ needDateDialog.showModal();
+}
+needDateCancel.onclick=()=>needDateDialog.close();
+needDateDialog.addEventListener("cancel",event=>{if(needDateSave.disabled)event.preventDefault();});
+needDateForm.onsubmit=async event=>{
+ event.preventDefault();
+ if(!needDateRow||needDateSave.disabled)return;
+ const row=needDateRow,neededAt=$("pr-need-date-value").value;
+ const error=$("pr-need-date-error");
+ error.textContent="";
+ if(neededAt===row.needed_at){error.textContent="Selecione uma data diferente da atual.";return;}
+ needDateSave.disabled=needDateCancel.disabled=true;
+ try{
+  await api("/"+encodeURIComponent(row.id)+"/action",{
+   action:"ALTERAR_DATA_NECESSIDADE",version:row.version,needed_at:neededAt,
+   reason:$("pr-need-date-reason").value.trim()
+  });
+  needDateDialog.close();needDateRow=null;
+  message("Data de necessidade atualizada e registrada no histórico.");
+  await load();
+ }catch(e){error.textContent=e.message;}
+ finally{needDateSave.disabled=needDateCancel.disabled=false;}
+};
 $("pr-close-history").onclick=()=>$("pr-history").close();
 $("pr-confirm-anticipation-cancel").onclick=()=>{$("pr-confirm-anticipation").close();closingAnticipationRow=null;};
 $("pr-confirm-anticipation-save").onclick=confirmAnticipation;

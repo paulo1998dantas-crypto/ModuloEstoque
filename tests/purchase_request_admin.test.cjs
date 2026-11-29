@@ -28,6 +28,20 @@ function context(admin=true){
  return ctx;
 }
 const buttons=e=>e.children.flatMap(c=>[c,...buttons(c)]).filter(c=>c.tag==='button');
+test('comprador pode alterar a data em qualquer situação, inclusive com O.C. vinculada',()=>{
+ for(const canChangeAnyDate of [true,false]){
+  for(const status of ['SOLICITADA','EM_COMPRAS','CONCLUIDA','CANCELADA']){
+   const ctx=context(false);
+   ctx.cfg.can_change_any_need_date=canChangeAnyDate;
+   ctx.cfg.can_edit_origin=true;
+   ctx.cfg.origin='ESTOQUE';
+   ctx.rows=[{...row(status),origin:'ESTOQUE',purchase_order_id:status==='CONCLUIDA'?'oc-1':null}];
+   vm.runInContext(section('function render(){','async function load(){'),ctx);ctx.render();
+   const actions=buttons(ctx.$('pr-rows')).map(button=>button.textContent);
+   assert.equal(actions.includes('Alterar data de necessidade'),canChangeAnyDate||status==='SOLICITADA');
+  }
+ }
+});
 test('somente ADMIN vê ambas ações em todos status inclusive concluído/cancelado',()=>{
  for(const admin of [true,false])for(const status of ['SOLICITADA','EM_COMPRAS','CONCLUIDA','CANCELADA']){
   const ctx=context(admin);ctx.rows=[row(status)];

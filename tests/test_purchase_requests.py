@@ -682,6 +682,85 @@ class PurchaseRequestTests(unittest.TestCase):
                 "quantity":"4","needed_at":"2026-10-20","reason":"Teste",
             },self.operator)
 
+    def test_change_need_date_persists_only_date_and_records_history(self):
+        work_order = self.work_order(3230)
+        row = self.request(work_order_ids=[work_order])
+        payload = {"action": "ALTERAR_DATA_NECESSIDADE", "version": row["version"],
+                   "needed_at": "2020-10-05", "quantity": "99", "work_order_ids": [],
+                   "reason": "Corrigir a data do planejamento"}
+        updated = pr.transition(self.db, row["id"], payload, self.operator)["request"]
+        self.db.commit()
+
+        self.assertEqual("2020-10-05", updated["needed_at"])
+        self.assertEqual(row["version"] + 1, updated["version"])
+        self.assertEqual(Decimal(row["quantity"]), Decimal(updated["quantity"]))
+        for field in ("status", "request_type", "sku_codigo", "notes", "work_order_ids"):
+            self.assertEqual(row[field], updated[field], field)
+        self.assertEqual(row["id"], pr.listing(self.db, {"to": "2020-10-05"})["items"][0]["id"])
+        event = pr.history(self.db, row["id"])["events"][-1]
+        self.assertEqual("ALTERAR_DATA_NECESSIDADE", event["action"])
+        self.assertEqual(self.operator.username, event["actor"])
+        self.assertEqual(payload["reason"], event["reason"])
+        self.assertEqual(row["needed_at"], event["before_data"]["needed_at"])
+        self.assertEqual(updated["needed_at"], event["after_data"]["needed_at"])
+
+    def test_change_need_date_respects_permissions_versions_and_calendar(self):
+        row = self.request()
+        row = pr.transition(self.db, row["id"], {
+            "action": "ASSUMIR", "version": row["version"], "reason": "Compra iniciada",
+        }, self.buyer)["request"]
+        self.db.commit()
+        payload = {"action": "ALTERAR_DATA_NECESSIDADE", "version": row["version"],
+                   "needed_at": "2031-02-20"}
+        with self.assertRaisesRegex(ValueError, "não compradores"):
+            pr.transition(self.db, row["id"], payload, self.operator)
+        with self.assertRaisesRegex(ValueError, "outro usuário"):
+            pr.transition(self.db, row["id"], dict(payload, version=row["version"] - 1), self.buyer)
+        with self.assertRaisesRegex(ValueError, "data de necessidade válida"):
+            pr.transition(self.db, row["id"], dict(payload, needed_at="2031-02-30"), self.buyer)
+        with self.assertRaisesRegex(ValueError, "data diferente"):
+            pr.transition(self.db, row["id"], dict(payload, needed_at=row["needed_at"]), self.buyer)
+        self.assertEqual(2, len(pr.history(self.db, row["id"])["events"]))
+        changed = pr.transition(self.db, row["id"], payload, self.buyer)["request"]
+        self.assertEqual("2031-02-20", changed["needed_at"])
+        self.assertEqual("EM_COMPRAS", changed["status"])
+
+    def test_buyer_can_correct_dates_in_all_statuses_and_preserve_linked_order(self):
+        for work_order_number, (status, action) in enumerate((
+            ("SOLICITADA", None), ("EM_COMPRAS", "ASSUMIR"),
+            ("CANCELADA", "CANCELAR"), ("CONCLUIDA", "EMITIR_PEDIDO"),
+            ("CONCLUIDA", "CONCLUIR_MANUAL"),
+        ), start=3300):
+            with self.subTest(status=status, action=action):
+                row = self.request(sector="PRODUÇÃO", work_order_ids=[self.work_order(work_order_number)])
+                if action == "EMITIR_PEDIDO":
+                    self.order([row["id"]])
+                elif action:
+                    pr.transition(self.db, row["id"], {
+                        "action": action, "version": row["version"], "reason": "Teste de mudança de situação",
+                        "confirmation": row["id"], "evidence": "Comprovante de atendimento",
+                    }, self.buyer)
+                self.db.commit()
+                before = pr.history(self.db, row["id"])["request"]
+                linked_order = self.db.execute(select(pr.orders).where(
+                    pr.orders.c.id == before["purchase_order_id"])).mappings().first()
+                payload = {"action": "ALTERAR_DATA_NECESSIDADE", "version": before["version"],
+                           "needed_at": "2026-12-15"}
+                if status in {"CONCLUIDA", "CANCELADA"}:
+                    with self.assertRaises(ValueError):
+                        pr.transition(self.db, row["id"], payload, self.operator)
+                changed = pr.transition(self.db, row["id"], payload, self.buyer)["request"]
+                self.db.commit()
+                self.assertEqual("2026-12-15", changed["needed_at"])
+                self.assertEqual(status, changed["status"])
+                for field in ("purchase_order_id", "purchase_orders", "completed_at", "completed_by",
+                              "completion_mode", "work_order_ids"):
+                    self.assertEqual(before[field], changed[field], field)
+                if linked_order:
+                    saved_order = self.db.execute(select(pr.orders).where(
+                        pr.orders.c.id == linked_order["id"])).mappings().one()
+                    self.assertEqual(dict(linked_order), dict(saved_order))
+
     def test_assumption_date_comes_from_audit_and_survives_observations(self):
         row = self.request()
         self.assertIsNone(pr.listing(self.db, {})["items"][0]["assumed_at"])
@@ -955,6 +1034,7 @@ class PurchaseRequestRouteTests(unittest.TestCase):
         response = self.client.get("/solicitacoes")
         self.assertIn('"can_submit": false', response.get_data(as_text=True))
         self.assertIn('"can_edit_origin": true', response.get_data(as_text=True))
+        self.assertIn('"can_change_any_need_date": true', response.get_data(as_text=True))
 
     def test_internal_pcp_creation_checks_actual_role(self):
         payload={"sku_codigo":"MAT-001","quantity":1,"needed_at":"2026-10-15",

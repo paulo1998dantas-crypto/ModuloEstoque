@@ -1190,6 +1190,9 @@ def transition(db, request_id, payload, user):
     if admin_action:
         if not admin_allowed(db, user):
             raise PermissionError("Somente ADMIN pode corrigir quantidades históricas ou excluir definitivamente.")
+    elif action == "ALTERAR_DATA_NECESSIDADE":
+        if not buyer_allowed(db, user):
+            require_request_editor(db, row, user)
     elif action in {"EDITAR", "EXCLUIR"}:
         require_request_editor(db, row, user)
     else:
@@ -1200,6 +1203,25 @@ def transition(db, request_id, payload, user):
         raise ValueError("A solicitação foi alterada por outro usuário. Atualize a tabela.")
     if admin_action:
         return administer_request(db, row, payload, user)
+    if action == "ALTERAR_DATA_NECESSIDADE":
+        date_text = str(payload.get("needed_at") or "").strip()
+        try:
+            needed_at = date.fromisoformat(date_text)
+        except ValueError:
+            raise ValueError("Informe uma data de necessidade válida.") from None
+        if needed_at.isoformat() != date_text:
+            raise ValueError("Informe uma data de necessidade válida.")
+        if needed_at == row["needed_at"]:
+            raise ValueError("Selecione uma data diferente da atual.")
+        reason = str(payload.get("reason") or "").strip()
+        if len(reason) > 4000:
+            raise ValueError("Informe um motivo de até 4.000 caracteres.")
+        before = request_snapshot(db, row)
+        changes = dict(needed_at=needed_at, updated_at=now(), version=row["version"] + 1)
+        db.execute(requests.update().where(requests.c.id == row["id"]).values(**changes))
+        after = request_snapshot(db, dict(row, **changes))
+        audit(db, after, user, action, before, reason)
+        return {"request": encode(after)}
     if action == "ALOCAR_PEDIDO" and row["status"] == "CONCLUIDA" and row.get("completion_mode") == "MANUAL":
         raise ValueError("Reabra a conclusão manual antes de alterar a distribuição entre pedidos.")
     row = _reclassify_stale_anticipation(db, row, user)
