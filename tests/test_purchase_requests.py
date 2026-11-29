@@ -725,6 +725,38 @@ class PurchaseRequestTests(unittest.TestCase):
         self.assertEqual("2031-02-20", changed["needed_at"])
         self.assertEqual("EM_COMPRAS", changed["status"])
 
+    def test_request_date_preserves_brasilia_time_and_audits_original_timestamp(self):
+        from openpyxl import load_workbook
+        from purchase_request_export import build_workbook
+
+        created = datetime(2026, 10, 16, 1, 35, tzinfo=timezone.utc)
+        with patch.object(pr, "now", return_value=created):
+            row = self.request()
+        payload = {"action": "ALTERAR_DATA_SOLICITACAO", "version": row["version"],
+                   "requested_on": "2026-10-05", "needed_at": "2026-12-01"}
+        with self.assertRaisesRegex(ValueError, "data diferente"):
+            pr.transition(self.db, row["id"], dict(payload, requested_on="2026-10-15"), self.operator)
+        with self.assertRaisesRegex(ValueError, "data da solicitação válida"):
+            pr.transition(self.db, row["id"], dict(payload, requested_on="2026-02-30"), self.operator)
+
+        audit_time = datetime(2026, 11, 28, 14, 10, tzinfo=timezone.utc)
+        with patch.object(pr, "now", return_value=audit_time):
+            changed = pr.transition(self.db, row["id"], payload, self.operator)["request"]
+        self.db.commit()
+        self.assertEqual("2026-10-06T01:35:00+00:00", changed["created_at"])
+        self.assertEqual(row["needed_at"], changed["needed_at"])
+        first, correction = pr.history(self.db, row["id"])["events"]
+        self.assertEqual(created.isoformat(), first["created_at"])
+        self.assertEqual(created.isoformat(), correction["before_data"]["created_at"])
+        self.assertEqual(changed["created_at"], correction["after_data"]["created_at"])
+        self.assertEqual(audit_time.isoformat(), correction["created_at"])
+
+        workbook = load_workbook(build_workbook(pr.export_data(self.db, {})))
+        self.addCleanup(workbook.close)
+        sheet = workbook["Solicitações"]
+        column = next(cell.column for cell in sheet[4] if cell.value == "Solicitada em (Brasília)")
+        self.assertEqual(datetime(2026, 10, 5, 22, 35), sheet.cell(5, column).value)
+
     def test_buyer_can_correct_dates_in_all_statuses_and_preserve_linked_order(self):
         for work_order_number, (status, action) in enumerate((
             ("SOLICITADA", None), ("EM_COMPRAS", "ASSUMIR"),
@@ -750,7 +782,14 @@ class PurchaseRequestTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         pr.transition(self.db, row["id"], payload, self.operator)
                 changed = pr.transition(self.db, row["id"], payload, self.buyer)["request"]
+                request_date_payload = {"action": "ALTERAR_DATA_SOLICITACAO", "version": changed["version"],
+                                        "requested_on": "2026-10-04"}
+                if status in {"CONCLUIDA", "CANCELADA"}:
+                    with self.assertRaises(ValueError):
+                        pr.transition(self.db, row["id"], request_date_payload, self.operator)
+                changed = pr.transition(self.db, row["id"], request_date_payload, self.buyer)["request"]
                 self.db.commit()
+                self.assertNotEqual(before["created_at"], changed["created_at"])
                 self.assertEqual("2026-12-15", changed["needed_at"])
                 self.assertEqual(status, changed["status"])
                 for field in ("purchase_order_id", "purchase_orders", "completed_at", "completed_by",
@@ -1034,7 +1073,7 @@ class PurchaseRequestRouteTests(unittest.TestCase):
         response = self.client.get("/solicitacoes")
         self.assertIn('"can_submit": false', response.get_data(as_text=True))
         self.assertIn('"can_edit_origin": true', response.get_data(as_text=True))
-        self.assertIn('"can_change_any_need_date": true', response.get_data(as_text=True))
+        self.assertIn('"can_change_request_dates": true', response.get_data(as_text=True))
 
     def test_internal_pcp_creation_checks_actual_role(self):
         payload={"sku_codigo":"MAT-001","quantity":1,"needed_at":"2026-10-15",

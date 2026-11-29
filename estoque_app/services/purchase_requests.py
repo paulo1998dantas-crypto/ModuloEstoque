@@ -1186,11 +1186,12 @@ def transition(db, request_id, payload, user):
         raise ValueError("Dados do tratamento inválidos.")
     row = get(db, request_id, lock=True)
     action = payload.get("action")
+    date_action = action in {"ALTERAR_DATA_NECESSIDADE", "ALTERAR_DATA_SOLICITACAO"}
     admin_action = action in {"EDITAR_QUANTIDADE_ADMIN", "EXCLUIR_DEFINITIVO"}
     if admin_action:
         if not admin_allowed(db, user):
             raise PermissionError("Somente ADMIN pode corrigir quantidades históricas ou excluir definitivamente.")
-    elif action == "ALTERAR_DATA_NECESSIDADE":
+    elif date_action:
         if not buyer_allowed(db, user):
             require_request_editor(db, row, user)
     elif action in {"EDITAR", "EXCLUIR"}:
@@ -1203,21 +1204,38 @@ def transition(db, request_id, payload, user):
         raise ValueError("A solicitação foi alterada por outro usuário. Atualize a tabela.")
     if admin_action:
         return administer_request(db, row, payload, user)
-    if action == "ALTERAR_DATA_NECESSIDADE":
-        date_text = str(payload.get("needed_at") or "").strip()
+    if date_action:
+        change_request_date = action == "ALTERAR_DATA_SOLICITACAO"
+        field = "created_at" if change_request_date else "needed_at"
+        date_text = str(payload.get("requested_on" if change_request_date else field) or "").strip()
+        date_error = ("Informe uma data da solicitação válida." if change_request_date else
+                      "Informe uma data de necessidade válida.")
         try:
-            needed_at = date.fromisoformat(date_text)
+            new_date = date.fromisoformat(date_text)
         except ValueError:
-            raise ValueError("Informe uma data de necessidade válida.") from None
-        if needed_at.isoformat() != date_text:
-            raise ValueError("Informe uma data de necessidade válida.")
-        if needed_at == row["needed_at"]:
+            raise ValueError(date_error) from None
+        if new_date.isoformat() != date_text:
+            raise ValueError(date_error)
+        current_date = row[field]
+        new_value = new_date
+        if change_request_date:
+            # Keep the stored time of day in Brasília. The audit event has its own timestamp.
+            created_at = current_date
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=timezone.utc)
+            created_local = created_at.astimezone(ZoneInfo("America/Sao_Paulo"))
+            current_date = created_local.date()
+            try:
+                new_value = datetime.combine(new_date, created_local.timetz()).astimezone(timezone.utc)
+            except OverflowError:
+                raise ValueError(date_error) from None
+        if new_date == current_date:
             raise ValueError("Selecione uma data diferente da atual.")
         reason = str(payload.get("reason") or "").strip()
         if len(reason) > 4000:
             raise ValueError("Informe um motivo de até 4.000 caracteres.")
         before = request_snapshot(db, row)
-        changes = dict(needed_at=needed_at, updated_at=now(), version=row["version"] + 1)
+        changes = {field: new_value, "updated_at": now(), "version": row["version"] + 1}
         db.execute(requests.update().where(requests.c.id == row["id"]).values(**changes))
         after = request_snapshot(db, dict(row, **changes))
         audit(db, after, user, action, before, reason)

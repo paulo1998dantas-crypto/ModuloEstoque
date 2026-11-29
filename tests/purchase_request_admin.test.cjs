@@ -28,17 +28,18 @@ function context(admin=true){
  return ctx;
 }
 const buttons=e=>e.children.flatMap(c=>[c,...buttons(c)]).filter(c=>c.tag==='button');
-test('comprador pode alterar a data em qualquer situação, inclusive com O.C. vinculada',()=>{
+test('comprador pode alterar as duas datas em qualquer situação, inclusive com O.C. vinculada',()=>{
  for(const canChangeAnyDate of [true,false]){
   for(const status of ['SOLICITADA','EM_COMPRAS','CONCLUIDA','CANCELADA']){
    const ctx=context(false);
-   ctx.cfg.can_change_any_need_date=canChangeAnyDate;
+   ctx.cfg.can_change_request_dates=canChangeAnyDate;
    ctx.cfg.can_edit_origin=true;
    ctx.cfg.origin='ESTOQUE';
    ctx.rows=[{...row(status),origin:'ESTOQUE',purchase_order_id:status==='CONCLUIDA'?'oc-1':null}];
    vm.runInContext(section('function render(){','async function load(){'),ctx);ctx.render();
    const actions=buttons(ctx.$('pr-rows')).map(button=>button.textContent);
    assert.equal(actions.includes('Alterar data de necessidade'),canChangeAnyDate||status==='SOLICITADA');
+   assert.equal(actions.includes('Alterar data da solicitação'),canChangeAnyDate||status==='SOLICITADA');
   }
  }
 });
@@ -64,6 +65,26 @@ test('abrir/cancelar não grava; exclusão exige confirmação e envia ID e vers
  assert.equal(ctx.$('pr-admin-dialog').open,false);assert.equal(ctx.page,1);
  const cancelled=context();cancelled.openAdminRequest(row(),true);cancelled.$('pr-admin-cancel').onclick();
  assert.equal(cancelled.calls.length,0);
+});
+test('diálogo corrige cada data separadamente e usa o dia de Brasília',async()=>{
+ const ctx=context(false);
+ vm.runInContext(section('let requestDateEdit=null;', '$("pr-close-history").onclick'),ctx);
+ const request={...row(),created_at:'2026-10-16T01:35:00Z',needed_at:'2026-10-20'};
+ for(const [field,original,action] of [
+  ['requested_on','2026-10-15','ALTERAR_DATA_SOLICITACAO'],
+  ['needed_at','2026-10-20','ALTERAR_DATA_NECESSIDADE'],
+ ]){
+  ctx.calls.length=0;
+  ctx.openRequestDate(request,field);
+  assert.equal(ctx.$('pr-request-date-value').value,original);
+  await ctx.$('pr-request-date-form').onsubmit({preventDefault(){}});
+  assert.equal(ctx.calls.length,0);
+  ctx.$('pr-request-date-value').value='2026-10-05';
+  await ctx.$('pr-request-date-form').onsubmit({preventDefault(){}});
+  const payload=ctx.calls.find(call=>call[0]==='api')[2];
+  assert.deepEqual(JSON.parse(JSON.stringify(payload)),{action,version:4,[field]:'2026-10-05',reason:''});
+  assert.equal(ctx.$('pr-request-date-dialog').open,false);
+ }
 });
 test('correção envia só quantidade e motivo sem mudar status/pedido',async()=>{
  const ctx=context();ctx.openAdminRequest(row(),false);
