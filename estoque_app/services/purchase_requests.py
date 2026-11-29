@@ -11,6 +11,8 @@ from auth import effective_roles, can
 
 metadata = MetaData()
 _UNSET = object()
+_REQUEST_DATE_ACTIONS = {"ALTERAR_DATA_NECESSIDADE", "ALTERAR_DATA_SOLICITACAO"}
+_REQUEST_DATE_FIELDS = {"created_at", "needed_at"}
 requests = Table("erp_purchase_requests", metadata,
     Column("id", String(36), primary_key=True),
     Column("origin", String(20), nullable=False),
@@ -1056,8 +1058,33 @@ def listing(db, filters, user=None, *, paginate=True):
     return {"items": items, "total": count, "page": page,
             "counts": dict(counts), "overdue": overdue}
 
+def _visible_history_events(timeline, current_requests):
+    """Project the operational history without exposing superseded request dates."""
+    hidden_fields = _REQUEST_DATE_FIELDS | {"updated_at", "idempotency_key"}
+    for event in timeline:
+        action = event["action"]
+        if action in _REQUEST_DATE_ACTIONS:
+            continue
+        before, after = event.get("before_data") or {}, event.get("after_data") or {}
+        visible_before = {key: value for key, value in before.items() if key not in hidden_fields}
+        visible_after = {key: value for key, value in after.items() if key not in hidden_fields}
+        visible = dict(event, before_data=visible_before, after_data=visible_after)
+        if action == "EDITAR" and any(before.get(key) != after.get(key) for key in _REQUEST_DATE_FIELDS):
+            other_fields = (visible_before.keys() | visible_after.keys()) - {"version"}
+            if not any(visible_before.get(key) != visible_after.get(key) for key in other_fields):
+                continue
+            # A legacy edit reason can describe both the date change and other changes.
+            visible["reason"] = ""
+        if action in {"SOLICITADA", "ANTECIPACAO_IDENTIFICADA"} and not before:
+            original = after.get("created_at")
+            current = current_requests[event["request_id"]]["created_at"]
+            if original and original != current:
+                # The creation event timestamp can reveal the original request date.
+                visible["created_at"] = None
+        yield visible
+
 def export_data(db, filters, user=None):
-    """Filtered pending queue plus an unfiltered, complete audit history."""
+    """Filtered pending queue plus the visible history for all requests."""
     result = listing(db, filters, user, paginate=False)
     all_items = listing(db, {}, user, paginate=False)["items"]
     result["items"] = [row for row in result["items"]
@@ -1090,7 +1117,7 @@ def export_data(db, filters, user=None):
                 }))
     timeline.sort(key=lambda item: (item.get("created_at") or "",
         (item.get("after_data") or {}).get("version", 0), str(item.get("id") or "")))
-    result["events"] = timeline
+    result["events"] = list(_visible_history_events(timeline, snapshots))
     from services.purchase_request_components import export_components
     result["component_items"] = export_components(db, result["items"])
     return result
@@ -1129,6 +1156,11 @@ def history(db, request_id):
                                     (item.get("after_data") or {}).get("version", 0),
                                     str(item.get("id") or "")))
     return {"request": encode(snapshot), "events": [encode(item) for item in timeline]}
+
+def visible_history(db, request_id):
+    result = history(db, request_id)
+    return {"request": result["request"], "events": list(_visible_history_events(
+        result["events"], {result["request"]["id"]: result["request"]}))}
 
 def existing_order_options(db, request_id, user):
     """List active O.C.s that can cover the request, including component coverage via B.O.M."""
@@ -1186,7 +1218,7 @@ def transition(db, request_id, payload, user):
         raise ValueError("Dados do tratamento inválidos.")
     row = get(db, request_id, lock=True)
     action = payload.get("action")
-    date_action = action in {"ALTERAR_DATA_NECESSIDADE", "ALTERAR_DATA_SOLICITACAO"}
+    date_action = action in _REQUEST_DATE_ACTIONS
     admin_action = action in {"EDITAR_QUANTIDADE_ADMIN", "EXCLUIR_DEFINITIVO"}
     if admin_action:
         if not admin_allowed(db, user):

@@ -1,7 +1,7 @@
 """Stock entry + authenticated internal interface consumed by Suprimentos."""
 import secrets
 import hmac
-from flask import Blueprint, jsonify, request, session, render_template, current_app, send_file
+from flask import Blueprint, jsonify, make_response, request, session, render_template, current_app, send_file
 from purchase_request_export import build_workbook, XLSX_MIME
 from sqlalchemy import or_
 from services import purchase_requests as workflow
@@ -149,7 +149,9 @@ def register(app, get_db, get_user, internal_allowed, internal_user, feature_req
     @bp.route("/api/erp/internal/purchase-requests/<request_id>/history")
     @feature_required
     def history(request_id):
-        return execute(lambda db, user: workflow.history(db, request_id))
+        response = make_response(execute(lambda db, user: workflow.visible_history(db, request_id)))
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @bp.route("/api/erp/purchase-requests/<request_id>/orders")
     @bp.route("/api/erp/internal/purchase-requests/<request_id>/orders")

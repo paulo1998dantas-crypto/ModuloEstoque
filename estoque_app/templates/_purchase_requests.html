@@ -39,7 +39,7 @@
       {% if request_config.can_manage %}<button type="button" id="pr-convert">Preparar pedido das selecionadas</button>{% endif %}
     </div>
     <p class="pr-note">PCP e Almoxarifado aparecem nesta mesma fila. O sistema identifica O.C. vigentes e saldo disponível. A solicitação é concluída quando o comprador aloca uma O.C. válida ou, em uma antecipação, confirma a nova data negociada com o fornecedor. Apenas assumir a solicitação não a conclui.</p>
-    <p class="pr-note">No Excel, Solicitações contém apenas pendências dos filtros aplicados, sem limite de página. Histórico mantém todas as solicitações e seus eventos, inclusive concluídas e canceladas, independentemente dos filtros. Registros apagados definitivamente pelo ADMIN não constam mais no sistema nem em novas exportações. Use Detalhes para consultar uma linha.</p>
+    <p class="pr-note">No Excel, Solicitações contém apenas pendências dos filtros aplicados, sem limite de página. Histórico mostra os eventos operacionais de solicitações de todos os status, sem aplicar os filtros. Use Detalhes para consultar as datas vigentes.</p>
     <div class="pr-table-wrap"><table class="pr-table {% if request_config.can_manage %}pr-buyer-table{% endif %}"><colgroup>
       {% if request_config.can_manage %}<col class="pr-col-select">{% endif %}
       <col class="pr-col-identity"><col class="pr-col-material"><col class="pr-col-quantity"><col class="pr-col-reference"><col class="pr-col-status"><col class="pr-col-order"><col class="pr-col-actions">
@@ -111,5 +111,5 @@
   {% endif %}
 </section>
 <script id="pr-config" type="application/json">{{ request_config|tojson }}</script>
-<script src="/static/purchase_requests.js?v=20261128-editar-datas" defer></script>
+<script src="/static/purchase_requests.js?v=20261128-datas-vigentes" defer></script>
 

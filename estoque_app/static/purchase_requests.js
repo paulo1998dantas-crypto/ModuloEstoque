@@ -310,21 +310,13 @@ async function showHistory(id){
   content.append(node("p",qty(data.request.quantity)+" "+data.request.unidade+" · Necessidade: "+date(data.request.needed_at)+" · Solicitante: "+data.request.requested_by));
   for(const event of data.events){
    const box=node("section",null,"pr-event");
-   const title=event.action==="ALTERAR_DATA_SOLICITACAO"?"Alteração da data da solicitação":
-    event.action==="ALTERAR_DATA_NECESSIDADE"?"Alteração da data de necessidade":
-    event.action==="NORMALIZACAO_REFERENCIAS"?"Padronização de referências históricas":event.action.replaceAll("_"," ");
-   box.append(node("strong",title),node("p",event.actor+" · "+date(event.created_at)));
+   const title=event.action==="NORMALIZACAO_REFERENCIAS"?"Padronização de referências históricas":event.action.replaceAll("_"," ");
+   box.append(node("strong",title),node("p",event.created_at?event.actor+" · "+date(event.created_at):event.actor));
    const before=event.before_data||{},after=event.after_data||{};
    if(before.status!==after.status)box.append(node("p",(labels[before.status]||"Nova solicitação")+" → "+(labels[after.status]||after.status)));
    if(event.action==="CONCLUIR_MANUAL")box.append(node("p","Evidência: "+(after.completion_evidence||"—")));
-   if(event.action==="ALTERAR_DATA_NECESSIDADE"){
-    box.append(node("p","Data de necessidade: "+date(before.needed_at)+" → "+date(after.needed_at)));
-   }
-   if(event.action==="ALTERAR_DATA_SOLICITACAO"){
-    box.append(node("p","Data da solicitação: "+date(before.created_at)+" → "+date(after.created_at)));
-   }
    if(event.action==="EDITAR"||event.action==="EDITAR_QUANTIDADE_ADMIN"){
-    const fields={sku_codigo:"SKU",descricao:"Descrição",unidade:"Unidade",quantity:"Quantidade",needed_at:"Data de necessidade",sector:"Setor",reference:"Referência",notes:"Observações",request_type:"Classificação"};
+    const fields={sku_codigo:"SKU",descricao:"Descrição",unidade:"Unidade",quantity:"Quantidade",sector:"Setor",reference:"Referência",notes:"Observações",request_type:"Classificação"};
     for(const [key,label] of Object.entries(fields))if(String(before[key]??"")!==String(after[key]??""))box.append(node("p",label+": "+(before[key]||"—")+" → "+(after[key]||"—")));
     const beforeOrders=(before.work_orders||[]).map(item=>item.label||item.numero_os||item.id).join(", ");
     const afterOrders=(after.work_orders||[]).map(item=>item.label||item.numero_os||item.id).join(", ");
@@ -440,7 +432,7 @@ requestDateForm.onsubmit=async event=>{
    reason:$("pr-request-date-reason").value.trim()
   });
   requestDateDialog.close();requestDateEdit=null;
-  message(label[0].toUpperCase()+label.slice(1)+" atualizada e registrada no histórico.");
+  message(label[0].toUpperCase()+label.slice(1)+" atualizada.");
   await load();
  }catch(e){error.textContent=e.message;}
  finally{requestDateSave.disabled=requestDateCancel.disabled=false;}

@@ -3,6 +3,7 @@ import unittest
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 from openpyxl import load_workbook
@@ -108,13 +109,13 @@ class PurchaseRequestExportTests(unittest.TestCase):
     def test_history_keeps_before_after_actor_and_reason(self):
         row = self.request()
         pr.transition(self.db, row["id"], {"action": "EDITAR", "version": row["version"],
-            "sku_codigo": "MAT-001", "quantity": "3", "needed_at": "2026-10-20",
-            "sector": "GERAL", "work_order_ids": [], "reason": "Corrigir necessidade"}, self.operator)
+            "sku_codigo": "MAT-001", "quantity": "3", "needed_at": row["needed_at"],
+            "sector": "GERAL", "work_order_ids": [], "reason": "Corrigir quantidade"}, self.operator)
         self.db.commit()
         history = values(self.export()["Histórico"])
         changed = next(item for item in history if item["Ação"] == "EDITAR" and item["Campo"] == "quantity")
         self.assertEqual("OPERADOR", changed["Usuário"])
-        self.assertEqual("Corrigir necessidade", changed["Motivo"])
+        self.assertEqual("Corrigir quantidade", changed["Motivo"])
         self.assertEqual("2.000", changed["Antes"])
         self.assertEqual("3", changed["Depois"])
 
@@ -188,6 +189,56 @@ class PurchaseRequestExportRouteTests(unittest.TestCase):
                 self.assertIn("attachment", response.headers["Content-Disposition"])
                 self.assertEqual("no-store", response.headers["Cache-Control"])
                 self.assertEqual(1, len(values(load_workbook(BytesIO(response.data))["Solicitações"])))
+                response.close()
+
+    def test_superseded_dates_are_hidden_in_history_api_and_excel_but_remain_in_audit(self):
+        original_time = datetime(2024, 1, 10, 14, 30, tzinfo=timezone.utc)
+        with patch.object(pr, "now", return_value=original_time):
+            row = self.request(needed_at="2024-02-15")
+        for action, changes in (
+            ("ALTERAR_DATA_SOLICITACAO", {"requested_on": "2024-01-11"}),
+            ("ALTERAR_DATA_NECESSIDADE", {"needed_at": "2024-03-18"}),
+            ("EDITAR", {"sku_codigo": "MAT-001", "quantity": "3",
+                        "needed_at": "2024-04-20", "reason": "Antiga: 2024-03-18"}),
+        ):
+            row = pr.transition(self.db, row["id"], {"action": action, "version": row["version"],
+                                **changes}, self.buyer)["request"]
+        self.db.commit()
+
+        audit = pr.history(self.db, row["id"])["events"]
+        self.assertEqual("2024-02-15", audit[0]["after_data"]["needed_at"])
+        self.assertEqual(original_time.isoformat(), audit[0]["created_at"])
+        self.assertIn("ALTERAR_DATA_SOLICITACAO", {event["action"] for event in audit})
+
+        for prefix in ("/api/erp/", "/api/erp/internal/"):
+            with self.subTest(prefix=prefix):
+                response = self.client.get(prefix + "purchase-requests/" + row["id"] + "/history")
+                self.assertEqual(200, response.status_code)
+                self.assertEqual("no-store", response.headers["Cache-Control"])
+                self.assertEqual(row["created_at"], response.json["request"]["created_at"])
+                self.assertEqual(row["needed_at"], response.json["request"]["needed_at"])
+                visible = response.json["events"]
+                self.assertEqual(["SOLICITADA", "EDITAR"], [event["action"] for event in visible])
+                self.assertIsNone(visible[0]["created_at"])
+                self.assertEqual("", visible[1]["reason"])
+                self.assertEqual("3", visible[1]["after_data"]["quantity"])
+                for event in visible:
+                    for snapshot in (event["before_data"], event["after_data"]):
+                        self.assertTrue({"created_at", "needed_at", "updated_at"}.isdisjoint(snapshot))
+                response = self.client.get(prefix + "purchase-requests/export.xlsx")
+                self.assertEqual(200, response.status_code)
+                with BytesIO(response.data) as workbook_data:
+                    book = load_workbook(workbook_data)
+                    self.addCleanup(book.close)
+                    current = values(book["Solicitações"])[0]
+                    self.assertEqual(datetime(2024, 1, 11, 11, 30), current["Solicitada em (Brasília)"])
+                    self.assertEqual(datetime(2024, 4, 20), current["Necessidade"])
+                    history = values(book["Histórico"])
+                    self.assertEqual({"SOLICITADA", "EDITAR"}, {event["Ação"] for event in history})
+                    self.assertTrue({"created_at", "needed_at", "updated_at"}.isdisjoint(
+                        event["Campo"] for event in history))
+                    self.assertTrue(all(event["Data / hora (Brasília)"] is None for event in history
+                                        if event["Ação"] == "SOLICITADA"))
                 response.close()
 
     def test_inactive_user_cannot_export(self):

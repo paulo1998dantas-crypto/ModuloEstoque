@@ -113,7 +113,7 @@ def _sheet(wb, name, title, headers, widths, metadata):
 
 
 def build_workbook(data, filters=None, exported_by="", generated_at=None):
-    """Return an in-memory .xlsx with complete rows and their audit events."""
+    """Return an in-memory .xlsx with current rows and their visible events."""
     generated_at = generated_at or datetime.now(timezone.utc)
     stamp = local_time(generated_at).strftime("%d/%m/%Y %H:%M:%S")
     filters = filters or {}
@@ -159,8 +159,8 @@ def build_workbook(data, filters=None, exported_by="", generated_at=None):
 
     history_items = data.get("history_items", data["items"])
     history_metadata = (f"Gerado em Brasília: {stamp}. Usuário: {exported_by}. "
-                        f"Histórico completo, sem filtros: {len(history_items)} solicitações de todos os status.")
-    history = _sheet(wb, "Histórico", "Histórico completo das solicitações de compra",
+                        f"Histórico operacional, sem filtros: {len(history_items)} solicitações de todos os status.")
+    history = _sheet(wb, "Histórico", "Histórico operacional das solicitações de compra",
                      ["Solicitação", "SKU", "Ação", "Usuário", "Data / hora (Brasília)",
                       "Campo", "Antes", "Depois", "Motivo", "ID do evento", "ID da solicitação", "Parte"],
                      [20, 16, 32, 24, 25, 28, 65, 65, 65, 40, 40, 12], history_metadata)
