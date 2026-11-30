@@ -1,6 +1,6 @@
 import sys
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch, Mock
@@ -14,6 +14,8 @@ from services.erp_service import (create_purchase_order, sync_legacy_purchase_or
                                   confirm_receipt)
 from models import BomComponent, User, Movement, SKU, StockBalance
 import test_erp_sku_resolution as legacy
+
+PRODUCTION_DATE_EDIT_CUTOFF = pr.REQUEST_DATE_EDITS_UNTIL
 
 class PurchaseRequestTests(unittest.TestCase):
     setUpBase = legacy.ErpSkuResolutionTest.setUp
@@ -32,6 +34,7 @@ class PurchaseRequestTests(unittest.TestCase):
         self.rbac = patch("auth.shared_rbac_enabled",return_value=False)
         self.rbac.start()
         self.addCleanup(self.rbac.stop)
+        self.enterContext(patch.object(pr, "REQUEST_DATE_EDITS_UNTIL", datetime(2099, 1, 1, tzinfo=timezone.utc)))
 
     def request(self, quantity="2", origin="ESTOQUE", user=None, key=None, **values):
         payload=dict(sku_codigo="MAT-001",quantity=quantity,needed_at="2026-10-15",
@@ -1095,6 +1098,39 @@ class PurchaseRequestRouteTests(unittest.TestCase):
         self.assertEqual(200,response.status_code)
         self.assertEqual("ESTOQUE",response.json["request"]["origin"])
         self.assertEqual("PCP",response.json["request"]["requested_by"])
+
+    def test_date_edit_cutoff_blocks_both_actions_and_legacy_edit_at_nine_in_brasilia(self):
+        self.assertEqual(datetime(2026, 11, 30, 12, tzinfo=timezone.utc), PRODUCTION_DATE_EDIT_CUTOFF)
+        self.actor = self.buyer
+        row = self.request()
+        path = "/api/erp/purchase-requests"
+        action_url = path + "/" + row["id"] + "/action"
+        headers = {"X-CSRF-Token": "csrf"}
+        with patch.object(pr, "REQUEST_DATE_EDITS_UNTIL", PRODUCTION_DATE_EDIT_CUTOFF), patch.object(pr, "now") as clock:
+            clock.return_value = PRODUCTION_DATE_EDIT_CUTOFF - timedelta(seconds=1)
+            self.assertEqual(1, self.client.get(path).json["date_edit_seconds_remaining"])
+            response = self.client.post(action_url, headers=headers, json={
+                "action": "ALTERAR_DATA_NECESSIDADE", "version": row["version"], "needed_at": "2026-12-15",
+            })
+            self.assertEqual(200, response.status_code)
+            updated = response.json["request"]
+            clock.return_value = PRODUCTION_DATE_EDIT_CUTOFF
+            self.assertEqual(0, self.client.get(path).json["date_edit_seconds_remaining"])
+            edit = {"action": "EDITAR", "sku_codigo": "MAT-001", "quantity": "3",
+                    "reason": "Corrigir quantidade", "version": updated["version"]}
+            for payload in (
+                {"action": "ALTERAR_DATA_SOLICITACAO", "requested_on": "2026-11-20", "version": updated["version"]},
+                {"action": "ALTERAR_DATA_NECESSIDADE", "needed_at": "2026-12-20", "version": updated["version"]},
+                dict(edit, needed_at="2026-12-20"),
+            ):
+                response = self.client.post(action_url, headers=headers, json=payload)
+                self.assertEqual(400, response.status_code)
+                self.assertIn("edição das datas", response.json["error"])
+            response = self.client.post(action_url, headers=headers, json=edit)
+            self.assertEqual(200, response.status_code)
+            self.assertEqual(updated["needed_at"], response.json["request"]["needed_at"])
+            self.assertEqual(updated["created_at"], response.json["request"]["created_at"])
+            self.assertEqual("3", response.json["request"]["quantity"])
 
     def test_buyer_and_admin_without_requester_role_cannot_create_via_any_api(self):
         for actor in (self.buyer, self.user):

@@ -13,6 +13,9 @@ metadata = MetaData()
 _UNSET = object()
 _REQUEST_DATE_ACTIONS = {"ALTERAR_DATA_NECESSIDADE", "ALTERAR_DATA_SOLICITACAO"}
 _REQUEST_DATE_FIELDS = {"created_at", "needed_at"}
+# 30/11/2026 às 09:00 em Brasília.
+REQUEST_DATE_EDITS_UNTIL = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
+_DATE_EDITS_CLOSED = "A edição das datas da solicitação foi encerrada."
 _CLOSED_ORDER_LINK = "VINCULAR_OC_ENCERRADA"
 requests = Table("erp_purchase_requests", metadata,
     Column("id", String(36), primary_key=True),
@@ -1129,7 +1132,8 @@ def listing(db, filters, user=None, *, paginate=True):
     attach_closed_order_references(db, items)
     items = [encode(item) for item in items]
     return {"items": items, "total": count, "page": page,
-            "counts": dict(counts), "overdue": overdue}
+            "counts": dict(counts), "overdue": overdue,
+            "date_edit_seconds_remaining": max(0, (REQUEST_DATE_EDITS_UNTIL - now()).total_seconds())}
 
 def _visible_history_events(timeline, current_requests):
     """Project the operational history without exposing superseded request dates."""
@@ -1312,6 +1316,8 @@ def transition(db, request_id, payload, user):
     if action == _CLOSED_ORDER_LINK:
         return link_closed_order(db, row, payload, user)
     if date_action:
+        if now() >= REQUEST_DATE_EDITS_UNTIL:
+            raise ValueError(_DATE_EDITS_CLOSED)
         change_request_date = action == "ALTERAR_DATA_SOLICITACAO"
         field = "created_at" if change_request_date else "needed_at"
         date_text = str(payload.get("requested_on" if change_request_date else field) or "").strip()
@@ -1356,6 +1362,11 @@ def transition(db, request_id, payload, user):
     edit_payload = payload
     if action == "EDITAR":
         edit_payload = dict(payload)
+        if now() >= REQUEST_DATE_EDITS_UNTIL:
+            current_needed_at = row["needed_at"].isoformat()
+            if edit_payload.get("needed_at", current_needed_at) != current_needed_at:
+                raise ValueError(_DATE_EDITS_CLOSED)
+            edit_payload["needed_at"] = current_needed_at
         edit_payload.setdefault("sector", row.get("sector") or "GERAL")
         edit_payload.setdefault("work_order_ids", current_work_order_ids(db, row["id"]))
     edit_fields = editable_request_fields(db, edit_payload, row.get("reference") or "") if action == "EDITAR" else None

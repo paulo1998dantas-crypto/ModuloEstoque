@@ -12,6 +12,24 @@ const node = (tag,text,className) => {const n=document.createElement(tag);if(tex
 let page=1,total=0,rows=[],key=crypto.randomUUID(),loading=false,closingAnticipationRow=null;
 let editingRow=null,editSkuTimer=null,allocatingRow=null,allocationOptions=[];
 let loadSerial=0;
+let requestDateEditDeadline=0,requestDateEditTimer;
+const requestDatesEditable=()=>performance.now()<requestDateEditDeadline;
+function syncRequestDateControls(){
+ const editable=requestDatesEditable();
+ const input=$("pr-edit-needed-at");
+ if(!editable&&editingRow)input.value=editingRow.needed_at;
+ input.disabled=!editable;
+ if(editable)return;
+ for(const action of document.querySelectorAll(".pr-request-date-action"))action.remove();
+ if(requestDateDialog.open){requestDateDialog.close();requestDateEdit=null;}
+}
+function setRequestDateEditWindow(secondsRemaining){
+ clearTimeout(requestDateEditTimer);
+ const delay=Math.max(0,Number(secondsRemaining)||0)*1000;
+ requestDateEditDeadline=performance.now()+delay;
+ syncRequestDateControls();
+ if(delay>0)requestDateEditTimer=setTimeout(syncRequestDateControls,Math.ceil(delay)+1);
+}
 let appliedFilters=null,exporting=false;
 function message(text,error=false){$("pr-message").textContent=text;$("pr-message").classList.toggle("pr-error",error);}
 async function api(path="",payload){
@@ -157,11 +175,13 @@ function render(){
   const isOwner=String(row.requested_by_id)===String(cfg.user_id);
   const canEditOrigin=cfg.can_edit_origin&&row.origin===cfg.origin&&row.status==="SOLICITADA";
   const canEditRequest=pending&&(cfg.can_manage||canEditOrigin||(isOwner&&row.status==="SOLICITADA"));
-  if(cfg.can_change_request_dates||(canEditOrigin&&!row.purchase_order_id)){
-   actionCell.append(
+  if(requestDatesEditable()&&(cfg.can_change_request_dates||(canEditOrigin&&!row.purchase_order_id))){
+   const dateActions=[
     button("Alterar data de necessidade",()=>openRequestDate(row,"needed_at")),
     button("Alterar data da solicitação",()=>openRequestDate(row,"requested_on"))
-   );
+   ];
+   for(const action of dateActions)action.classList.add("pr-request-date-action");
+   actionCell.append(...dateActions);
   }
   if(canEditRequest){actions.append(button("Editar",()=>openEdit(row)));actions.append(button("Excluir",()=>excludeRequest(row)));}
   if(cfg.can_admin){
@@ -189,6 +209,7 @@ async function load(){
  try{
   const params=new URLSearchParams({page,q:$("pr-search").value,status:$("pr-status").value,origin:$("pr-origin").value,from:$("pr-from").value,to:$("pr-to").value});
   const data=await api("?"+params);if(serial!==loadSerial)return;
+  setRequestDateEditWindow(data.date_edit_seconds_remaining);
   rows=data.items;total=data.total;page=data.page;render();
   appliedFilters=new URLSearchParams(params);appliedFilters.delete("page");$("pr-export").disabled=exporting;
   $("pr-metrics").replaceChildren();
@@ -406,6 +427,7 @@ const brasiliaDay=new Intl.DateTimeFormat("pt-BR",{
  timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"
 });
 function openRequestDate(row,field){
+ if(!requestDatesEditable())return;
  const isRequestDate=field==="requested_on";
  const label=isRequestDate?"data da solicitação":"data de necessidade";
  const action=isRequestDate?"ALTERAR_DATA_SOLICITACAO":"ALTERAR_DATA_NECESSIDADE";
@@ -428,7 +450,7 @@ requestDateCancel.onclick=()=>requestDateDialog.close();
 requestDateDialog.addEventListener("cancel",event=>{if(requestDateSave.disabled)event.preventDefault();});
 requestDateForm.onsubmit=async event=>{
  event.preventDefault();
- if(!requestDateEdit||requestDateSave.disabled)return;
+ if(!requestDateEdit||requestDateSave.disabled||!requestDatesEditable())return;
  const {row,field,label,action,currentDay}=requestDateEdit;
  const newDay=$("pr-request-date-value").value,error=$("pr-request-date-error");
  error.textContent="";

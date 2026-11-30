@@ -95,7 +95,7 @@
       <label>Buscar SKU ou descrição<input id="pr-edit-sku-search" placeholder="Digite código ou descrição" autocomplete="off"></label>
       <label>SKU do cadastro<select id="pr-edit-sku" name="sku_codigo" required><option value="">Selecione um SKU ativo</option></select></label>
       <label>Quantidade<input name="quantity" type="number" min="0.001" step="0.001" required></label>
-      <label>Data de necessidade<input name="needed_at" type="date" required></label>
+      <label>Data de necessidade<input id="pr-edit-needed-at" name="needed_at" type="date" required disabled></label>
       <label>Setor<select name="sector" required><option value="">Selecione</option><option value="PRODUÇÃO">PRODUÇÃO</option><option value="ADMINISTRATIVO">ADMINISTRATIVO</option><option value="GERAL">GERAL</option></select></label>
       <div class="pr-wide pr-reference-picker" data-pr-reference-picker>
         <label>Buscar O.S. aberta<input type="search" data-pr-work-order-search placeholder="Número da O.S., item, chassi ou cliente" autocomplete="off"></label>
@@ -124,5 +124,5 @@
   {% endif %}
 </section>
 <script id="pr-config" type="application/json">{{ request_config|tojson }}</script>
-<script src="/static/purchase_requests.js?v=20261128-oc-encerrada" defer></script>
+<script src="/static/purchase_requests.js?v=20261129-horario-edicao" defer></script>
 

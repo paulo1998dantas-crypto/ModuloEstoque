@@ -21,7 +21,7 @@ function context(admin=true){
  const ctx=vm.createContext({cfg:{can_admin:admin,can_manage:false},page:1,total:1,rows:[],labels:{},calls,
   $:id=>{if(!elements.has(id))elements.set(id,new Element('div'));return elements.get(id);},
   node:(tag,text)=>new Element(tag,text),button:(text,fn)=>Object.assign(new Element('button',text),{onclick:fn}),
-  qty:String,date:String,today:()=> '2026-10-21',encodeURIComponent,
+  qty:String,date:String,today:()=> '2026-10-21',requestDatesEditable:()=>true,encodeURIComponent,
   showDetails(){},showHistory(){},openEdit(){},excludeRequest(){},message:(...a)=>calls.push(['message',...a]),
   api:async(...a)=>{calls.push(['api',...a]);return{ok:true};},load:async()=>calls.push(['load'])});
  vm.runInContext(section('let adminRequest=null;','async function excludeRequest(row){'),ctx);
@@ -42,6 +42,27 @@ test('comprador pode alterar as duas datas em qualquer situação, inclusive com
    assert.equal(actions.includes('Alterar data da solicitação'),canChangeAnyDate||status==='SOLICITADA');
   }
  }
+});
+test('prazo informado pela API oculta botões e bloqueia o campo em uma tela já aberta',()=>{
+ const ctx=context(false);
+ let time=1000,next,removed=0;
+ ctx.performance={now:()=>time};
+ ctx.setTimeout=(callback,delay)=>{next={callback,delay};return 1;};
+ ctx.clearTimeout=()=>{};
+ ctx.editingRow={needed_at:'2026-10-20'};
+ ctx.requestDateDialog=ctx.$('pr-request-date-dialog');
+ ctx.document={querySelectorAll:()=>[{remove(){removed++;}},{remove(){removed++;}}]};
+ vm.runInContext(section('let requestDateEditDeadline=','let appliedFilters='),ctx);
+ vm.runInContext('setRequestDateEditWindow(0.5)',ctx);
+ assert.equal(ctx.$('pr-edit-needed-at').disabled,false);
+ assert.equal(next.delay,501);
+ ctx.$('pr-edit-needed-at').value='2026-11-22';
+ ctx.requestDateDialog.showModal();
+ time+=next.delay;next.callback();
+ assert.equal(ctx.$('pr-edit-needed-at').disabled,true);
+ assert.equal(ctx.$('pr-edit-needed-at').value,'2026-10-20');
+ assert.equal(ctx.requestDateDialog.open,false);
+ assert.equal(removed,2);
 });
 test('ação de vínculo com O.C. encerrada fica disponível ao comprador inclusive em solicitações concluídas',()=>{
  for(const canLink of [true,false]){
